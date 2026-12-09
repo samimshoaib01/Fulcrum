@@ -23,5 +23,8 @@ postgres = ["psycopg[binary]>=3.2,<4"]
 [tool.setuptools.packages.find]
 include = ["fulcrum*"]
 
+[tool.setuptools.package-data]
+"fulcrum.model_catalog" = ["models.toml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

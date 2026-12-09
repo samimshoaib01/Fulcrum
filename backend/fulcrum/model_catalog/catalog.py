@@ -1,0 +1,183 @@
+from dataclasses import dataclass
+from decimal import Decimal
+from enum import StrEnum
+from importlib.resources import files
+from pathlib import Path
+import tomllib
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from fulcrum.config import Settings
+from fulcrum.prompt_analysis import Capability, ComplexityLevel, TaskType
+
+
+class Provider(StrEnum):
+    OPENAI = "openai"
+    ANTHROPIC = "anthropic"
+    GEMINI = "gemini"
+    GROQ = "groq"
+    DEEPSEEK = "deepseek"
+    TOGETHER = "together"
+    OLLAMA = "ollama"
+    MOCK = "mock"
+
+
+Score = Annotated[float, Field(strict=True, ge=0, le=1)]
+PositiveInt = Annotated[int, Field(strict=True, gt=0)]
+Price = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+ModelName = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\S+$")]
+
+
+class TaskQuality(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    default: Score | None = None
+    easy: Score | None = None
+    medium: Score | None = None
+    hard: Score | None = None
+
+    def for_level(self, complexity: ComplexityLevel) -> float | None:
+        override = getattr(self, complexity.value)
+        return self.default if override is None else override
+
+
+class ModelSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provider: Provider
+    provider_model: ModelName
+    enabled: Annotated[bool, Field(strict=True)] = True
+    capabilities: frozenset[Capability] = frozenset()
+    context_window_tokens: PositiveInt
+    max_output_tokens: PositiveInt
+    input_usd_per_million_tokens: Price
+    output_usd_per_million_tokens: Price
+    estimated_p95_latency_ms: PositiveInt
+    quality: dict[TaskType, TaskQuality] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def check_output_limit(self) -> Self:
+        if self.max_output_tokens > self.context_window_tokens:
+            raise ValueError("max_output_tokens exceeds context_window_tokens")
+        return self
+
+    def estimated_quality(self, task: TaskType, complexity: ComplexityLevel) -> float | None:
+        scores = self.quality.get(task)
+        return scores.for_level(complexity) if scores is not None else None
+
+    def fits(self, input_tokens: int, output_tokens: int) -> bool:
+        if input_tokens < 0 or output_tokens <= 0:
+            raise ValueError("input_tokens must be nonnegative and output_tokens must be positive")
+        return (
+            output_tokens <= self.max_output_tokens
+            and input_tokens + output_tokens <= self.context_window_tokens
+        )
+
+    def estimate_token_cost(self, input_tokens: int, output_tokens: int) -> Decimal:
+        """Estimate USD using the configured input and output token rates."""
+        if input_tokens < 0 or output_tokens < 0:
+            raise ValueError("Token counts must be nonnegative")
+        return (
+            self.input_usd_per_million_tokens * input_tokens
+            + self.output_usd_per_million_tokens * output_tokens
+        ) / Decimal(1_000_000)
+
+
+@dataclass(frozen=True)
+class MeasuredValue:
+    value: float
+    sample_count: int
+
+
+@dataclass(frozen=True)
+class ModelMeasurements:
+    p95_latency_ms: MeasuredValue | None = None
+    quality: MeasuredValue | None = None
+
+
+@dataclass(frozen=True)
+class PerformanceValue:
+    value: float | None
+    source: Literal["estimate", "measured", "unknown"]
+    sample_count: int = 0
+
+
+@dataclass(frozen=True)
+class ModelPerformance:
+    p95_latency_ms: PerformanceValue
+    quality: PerformanceValue
+
+
+def _performance_value(
+    estimate: float | None,
+    measured: MeasuredValue | None,
+    minimum_samples: int,
+) -> PerformanceValue:
+    if measured is not None and measured.sample_count >= minimum_samples:
+        return PerformanceValue(measured.value, "measured", measured.sample_count)
+    return PerformanceValue(estimate, "estimate" if estimate is not None else "unknown")
+
+
+class ModelCatalog(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    models: Annotated[dict[str, ModelSpec], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def check_model_ids(self) -> Self:
+        for model_id, model in self.models.items():
+            prefix, _, name = model_id.partition(":")
+            if prefix != model.provider.value or not name or any(char.isspace() for char in name):
+                raise ValueError(f"models.{model_id} must use an ID of the form {model.provider.value}:name")
+        return self
+
+    def get(self, model_id: str) -> ModelSpec:
+        return self.models[model_id]
+
+    def enabled_models(self) -> dict[str, ModelSpec]:
+        return {model_id: model for model_id, model in self.models.items() if model.enabled}
+
+    def performance_for(
+        self,
+        model_id: str,
+        task: TaskType,
+        complexity: ComplexityLevel,
+        *,
+        measurements: ModelMeasurements | None = None,
+        min_latency_samples: int = 20,
+        min_quality_samples: int = 5,
+    ) -> ModelPerformance:
+        if min_latency_samples <= 0 or min_quality_samples <= 0:
+            raise ValueError("Minimum sample counts must be positive")
+        model = self.get(model_id)
+        observed = measurements if measurements is not None else ModelMeasurements()
+        return ModelPerformance(
+            p95_latency_ms=_performance_value(
+                model.estimated_p95_latency_ms, observed.p95_latency_ms, min_latency_samples
+            ),
+            quality=_performance_value(
+                model.estimated_quality(task, complexity), observed.quality, min_quality_samples
+            ),
+        )
+
+
+class CatalogError(ValueError):
+    """An unreadable or invalid model catalog."""
+
+
+def load_model_catalog(
+    path: str | Path | None = None, *, settings: Settings | None = None
+) -> ModelCatalog:
+    """Load an explicit file, the configured override, or the bundled catalog."""
+    if path is None:
+        config = settings if settings is not None else Settings()
+        override = config.model_catalog_path
+    else:
+        override = Path(path)
+    source = override if override is not None else files(__package__).joinpath("models.toml")
+    try:
+        with source.open("rb") as stream:
+            return ModelCatalog.model_validate(tomllib.load(stream, parse_float=Decimal))
+    except (OSError, ValueError) as error:
+        raise CatalogError(f"Invalid model catalog {source}: {error}") from error

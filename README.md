@@ -1,6 +1,6 @@
 # Fulcrum
 
-Fulcrum is an LLM routing project with a Python and FastAPI backend and a React and TypeScript frontend. The project includes configuration, a SQLAlchemy database connection, a health check, and prompt analysis.
+Fulcrum is an LLM routing project with a Python and FastAPI backend and a React and TypeScript frontend. The project includes configuration, a SQLAlchemy database connection, a health check, prompt analysis, and a model catalog.
 
 ## Folder structure
 
@@ -9,9 +9,10 @@ Fulcrum is an LLM routing project with a Python and FastAPI backend and a React 
 | `backend/fulcrum/main.py` | FastAPI entry point and health endpoint |
 | `backend/fulcrum/config.py` | Settings loaded from the environment or `backend/.env` |
 | `backend/fulcrum/prompt_analysis/` | Heuristic prompt analysis with optional MiniLM and Ollama fallbacks |
+| `backend/fulcrum/model_catalog/` | Model capabilities, pricing, and configurable quality and latency estimates |
 | `backend/fulcrum/providers/` | Adapters for model provider APIs |
 | `backend/fulcrum/execution/` | Model calls, deadlines, and fallback |
-| `backend/fulcrum/storage/` | SQLAlchemy connection setup |
+| `backend/fulcrum/storage/` | SQLAlchemy connection setup and measured model performance |
 | `backend/fulcrum/evaluation/` | Benchmarking and policy comparison |
 | `backend/tests/` | Backend tests using pytest |
 | `frontend/` | React app, Vite configuration, and Vitest tests |
@@ -143,6 +144,29 @@ OLLAMA_HOST=127.0.0.1:11435 .model-cache/ollama-cpu/ollama-cpu serve
 ```
 
 The CPU-only server can use the same cached Ollama models. Run the live tests in a second terminal with `FULCRUM_OLLAMA_ENDPOINT` pointing to port 11435.
+
+## Model catalog
+
+The bundled `backend/fulcrum/model_catalog/models.toml` has entries for OpenAI, Anthropic, Gemini, Groq, DeepSeek, Together AI, Ollama, and mock models. Only the two mock entries are enabled by default. Each entry uses a stable `provider:name` key and a separate `provider_model` for the exact name the provider expects.
+
+To customize the catalog, copy the bundled file to `backend/models.toml` and set `FULCRUM_MODEL_CATALOG_PATH=./models.toml` in `backend/.env`. Edit or add a `[models."provider:name"]` table, then reload the catalog. The loader reports invalid fields against the model ID. The override is a complete catalog file.
+
+Prices are baseline USD per million input or output tokens. Hosted rates are reference text-token rates. Billing can vary with caching, request size, modality, tool usage, and provider tier. The provider sources and any conservative token limits are marked in the bundled file. Ollama and mock profiles have zero provider token charges. The configured p95 latency and quality values are starting estimates.
+
+```python
+from fulcrum.model_catalog import load_model_catalog
+from fulcrum.prompt_analysis import ComplexityLevel, TaskType
+
+catalog = load_model_catalog()
+model = catalog.get("mock:fast")
+print(model.fits(input_tokens=1000, output_tokens=500))
+print(model.estimate_token_cost(input_tokens=1000, output_tokens=500))
+print(catalog.performance_for("mock:fast", TaskType.CODING, ComplexityLevel.HARD))
+```
+
+Quality uses a score for the exact task and complexity when configured, then the default for that task. A missing task score returns an unknown value. Zero is a valid score.
+
+Record benchmark or telemetry summaries with `MeasuredPerformanceStore.record()`. Create the store with the configured SQLAlchemy engine and catalog, and call `initialize()` once during setup to create the measurements table. Each reading includes a value and sample count and is scoped to the registry ID, provider model, task, and complexity. The catalog file keeps its original estimates. Pass `store.latest(model_id, task, complexity)` to `catalog.performance_for(..., measurements=...)` to resolve the effective values. By default, the latest latency summary needs 20 samples and the latest quality summary needs five. Callers can override both minimums, and each result reports its source and measured sample count.
 
 ## Database configuration
 

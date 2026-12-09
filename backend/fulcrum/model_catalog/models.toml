@@ -1,0 +1,150 @@
+# Starter catalog. All quality and end-to-end p95 latency values are estimates.
+# Hosted prices are reference text-token rates in USD per million tokens.
+# Sources checked 2026-12-09. Real provider entries can be enabled per deployment.
+
+# https://developers.openai.com/api/docs/models/gpt-6.1-terra
+[models."openai:terra"]
+provider = "openai"
+provider_model = "gpt-6.1-terra"
+enabled = false
+capabilities = ["vision", "file_input", "tool_calling", "structured_output", "web_search"]
+context_window_tokens = 1050000
+max_output_tokens = 128000
+input_usd_per_million_tokens = "1.00"
+output_usd_per_million_tokens = "5.00"
+estimated_p95_latency_ms = 2800
+quality.coding = { default = 0.84, hard = 0.78 }
+quality.system_design = { default = 0.82, hard = 0.77 }
+quality.factual = { default = 0.90 }
+quality.writing = { default = 0.89 }
+quality.summarization = { default = 0.90 }
+
+# https://platform.claude.com/docs/en/models/sonnet-5-5/overview
+[models."anthropic:sonnet"]
+provider = "anthropic"
+provider_model = "claude-sonnet-5-5"
+enabled = false
+capabilities = ["vision", "tool_calling", "structured_output"]
+context_window_tokens = 1000000
+max_output_tokens = 128000
+input_usd_per_million_tokens = "2.00"
+output_usd_per_million_tokens = "10.00"
+estimated_p95_latency_ms = 4300
+quality.coding = { default = 0.89, hard = 0.84 }
+quality.system_design = { default = 0.88, hard = 0.85 }
+quality.data_analysis = { default = 0.86 }
+quality.writing = { default = 0.91 }
+quality.summarization = { default = 0.90 }
+
+# https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite
+# https://ai.google.dev/gemini-api/docs/pricing
+[models."gemini:flash-lite"]
+provider = "gemini"
+provider_model = "gemini-3.1-flash-lite"
+enabled = false
+capabilities = ["vision", "audio_input", "file_input", "tool_calling", "structured_output", "web_search"]
+context_window_tokens = 1048576
+max_output_tokens = 65536
+input_usd_per_million_tokens = "0.25"
+output_usd_per_million_tokens = "1.50"
+estimated_p95_latency_ms = 1500
+quality.coding = { default = 0.72, hard = 0.55 }
+quality.data_analysis = { default = 0.76 }
+quality.factual = { default = 0.84 }
+quality.translation = { default = 0.86 }
+quality.summarization = { default = 0.84 }
+
+# https://console.groq.com/docs/model/openai/gpt-oss-20b
+[models."groq:gpt-oss-20b"]
+provider = "groq"
+provider_model = "openai/gpt-oss-20b"
+enabled = false
+capabilities = ["tool_calling", "structured_output", "web_search"]
+context_window_tokens = 131072
+max_output_tokens = 65536
+input_usd_per_million_tokens = "0.17"
+output_usd_per_million_tokens = "0.36"
+estimated_p95_latency_ms = 850
+quality.coding = { default = 0.71, hard = 0.60 }
+quality.factual = { default = 0.80 }
+quality.math = { default = 0.75, hard = 0.64 }
+quality.summarization = { default = 0.76 }
+
+# https://api-docs.deepseek.com/quick_start/pricing/
+# Use the published peak rates for cache-miss input and output.
+[models."deepseek:flash"]
+provider = "deepseek"
+provider_model = "deepseek-flash"
+enabled = false
+capabilities = ["vision", "tool_calling"]
+context_window_tokens = 1000000
+max_output_tokens = 384000
+input_usd_per_million_tokens = "0.30"
+output_usd_per_million_tokens = "1.20"
+estimated_p95_latency_ms = 2600
+quality.coding = { default = 0.82, hard = 0.75 }
+quality.system_design = { default = 0.78, hard = 0.72 }
+quality.math = { default = 0.81, hard = 0.73 }
+quality.factual = { default = 0.81 }
+
+# https://docs.together.ai/docs/serverless/models
+# Output limit is a conservative Fulcrum cap for this starter profile.
+[models."together:qwen-flash"]
+provider = "together"
+provider_model = "Qwen/Qwen3.8-Flash"
+enabled = false
+capabilities = ["tool_calling", "structured_output"]
+context_window_tokens = 1000000
+max_output_tokens = 8192
+input_usd_per_million_tokens = "0.15"
+output_usd_per_million_tokens = "0.47"
+estimated_p95_latency_ms = 2300
+quality.coding = { default = 0.77, hard = 0.63 }
+quality.math = { default = 0.77, hard = 0.64 }
+quality.writing = { default = 0.80 }
+quality.translation = { default = 0.82 }
+
+# https://ollama.com/library/llama3.2
+# Use the 4096-token context configured in the verified local runner.
+# Zero prices represent no provider token bill. Local compute still has a cost.
+[models."ollama:llama3.2"]
+provider = "ollama"
+provider_model = "llama3.2"
+enabled = false
+capabilities = ["tool_calling", "structured_output"]
+context_window_tokens = 4096
+max_output_tokens = 1024
+input_usd_per_million_tokens = "0"
+output_usd_per_million_tokens = "0"
+estimated_p95_latency_ms = 4500
+quality.factual = { default = 0.64 }
+quality.coding = { easy = 0.59, medium = 0.43, hard = 0.27 }
+quality.summarization = { default = 0.68 }
+
+[models."mock:fast"]
+provider = "mock"
+provider_model = "mock-fast"
+enabled = true
+capabilities = []
+context_window_tokens = 4096
+max_output_tokens = 1024
+input_usd_per_million_tokens = "0"
+output_usd_per_million_tokens = "0"
+estimated_p95_latency_ms = 10
+quality.factual = { default = 0.80 }
+quality.coding = { default = 0.55, hard = 0.30 }
+quality.summarization = { default = 0.75 }
+
+[models."mock:reasoning"]
+provider = "mock"
+provider_model = "mock-reasoning"
+enabled = true
+capabilities = ["tool_calling", "structured_output"]
+context_window_tokens = 32768
+max_output_tokens = 4096
+input_usd_per_million_tokens = "0"
+output_usd_per_million_tokens = "0"
+estimated_p95_latency_ms = 100
+quality.coding = { default = 0.90, hard = 0.85 }
+quality.system_design = { default = 0.88, hard = 0.83 }
+quality.math = { default = 0.88, hard = 0.80 }

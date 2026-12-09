@@ -1,0 +1,118 @@
+from enum import StrEnum
+from math import isfinite
+
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    Float,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    select,
+)
+from sqlalchemy.engine import Engine
+
+from fulcrum.model_catalog import MeasuredValue, ModelCatalog, ModelMeasurements
+from fulcrum.prompt_analysis import ComplexityLevel, TaskType
+
+
+class PerformanceMetric(StrEnum):
+    P95_LATENCY_MS = "p95_latency_ms"
+    QUALITY = "quality"
+
+
+_metadata = MetaData()
+_measurements = Table(
+    "model_performance_measurements",
+    _metadata,
+    Column("id", Integer, primary_key=True),
+    Column("model_id", String, nullable=False),
+    Column("provider_model", String, nullable=False),
+    Column("task", String, nullable=False),
+    Column("complexity", String, nullable=False),
+    Column("metric", String, nullable=False),
+    Column("value", Float, nullable=False),
+    Column("sample_count", Integer, nullable=False),
+    CheckConstraint("sample_count > 0"),
+    CheckConstraint(
+        "(metric = 'p95_latency_ms' AND value > 0) OR "
+        "(metric = 'quality' AND value >= 0 AND value <= 1)"
+    ),
+)
+Index(
+    "ix_model_performance_lookup",
+    _measurements.c.model_id,
+    _measurements.c.provider_model,
+    _measurements.c.task,
+    _measurements.c.complexity,
+    _measurements.c.metric,
+    _measurements.c.id,
+)
+
+
+class MeasuredPerformanceStore:
+    """Store reported benchmark or telemetry summaries separately from the catalog."""
+
+    def __init__(self, engine: Engine, catalog: ModelCatalog) -> None:
+        self._engine = engine
+        self._catalog = catalog
+
+    def initialize(self) -> None:
+        # Call during setup, before using the store.
+        _metadata.create_all(self._engine)
+
+    def record(
+        self,
+        model_id: str,
+        task: TaskType,
+        complexity: ComplexityLevel,
+        metric: PerformanceMetric,
+        *,
+        value: float,
+        sample_count: int,
+    ) -> None:
+        model = self._catalog.get(model_id)
+        if type(sample_count) is not int or sample_count <= 0:
+            raise ValueError("sample_count must be a positive integer")
+        if isinstance(value, bool) or not isfinite(value):
+            raise ValueError("Measurement must be a finite number")
+        if metric == PerformanceMetric.QUALITY and not 0 <= value <= 1:
+            raise ValueError("Quality must be between 0 and 1")
+        if metric == PerformanceMetric.P95_LATENCY_MS and value <= 0:
+            raise ValueError("Latency must be positive")
+
+        with self._engine.begin() as connection:
+            connection.execute(_measurements.insert(), {
+                "model_id": model_id,
+                "provider_model": model.provider_model,
+                "task": task.value,
+                "complexity": complexity.value,
+                "metric": metric.value,
+                "value": value,
+                "sample_count": sample_count,
+            })
+
+    def latest(
+        self, model_id: str, task: TaskType, complexity: ComplexityLevel
+    ) -> ModelMeasurements:
+        model = self._catalog.get(model_id)
+        columns = _measurements.c
+        lookup = select(columns.value, columns.sample_count).where(
+            columns.model_id == model_id,
+            columns.provider_model == model.provider_model,
+            columns.task == task.value,
+            columns.complexity == complexity.value,
+        ).order_by(columns.id.desc()).limit(1)
+
+        readings = {}
+        with self._engine.connect() as connection:
+            for metric in PerformanceMetric:
+                row = connection.execute(lookup.where(columns.metric == metric.value)).first()
+                readings[metric] = MeasuredValue(*row) if row is not None else None
+
+        return ModelMeasurements(
+            p95_latency_ms=readings[PerformanceMetric.P95_LATENCY_MS],
+            quality=readings[PerformanceMetric.QUALITY],
+        )
