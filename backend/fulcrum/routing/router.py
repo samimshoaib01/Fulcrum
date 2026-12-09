@@ -1,4 +1,4 @@
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 
 from fulcrum.model_catalog import ModelCatalog, ModelMeasurements, ModelSpec, Provider
@@ -66,10 +66,13 @@ class ModelRouter:
         catalog: ModelCatalog,
         available_providers: Collection[Provider],
         policy: RoutingPolicy | None = None,
+        *,
+        provider_capabilities: Mapping[Provider, frozenset[Capability]] | None = None,
     ) -> None:
         self._catalog = catalog
         self._available_providers = frozenset(available_providers)
         self._policy = policy if policy is not None else RoutingPolicy()
+        self._provider_capabilities = dict(provider_capabilities) if provider_capabilities is not None else None
 
     def route(
         self,
@@ -175,6 +178,13 @@ class ModelRouter:
         missing = capabilities - model.capabilities
         if missing:
             rejected.append(Reason("missing_capabilities", f"Missing capabilities: {', '.join(sorted(missing))}."))
+        if self._provider_capabilities is not None and model.provider in self._available_providers:
+            unsupported = (capabilities & model.capabilities) - self._provider_capabilities.get(model.provider, frozenset())
+            if unsupported:
+                rejected.append(Reason(
+                    "adapter_missing_capabilities",
+                    f"The configured generation adapter cannot handle: {', '.join(sorted(unsupported))}.",
+                ))
         if options.max_output_tokens > model.max_output_tokens:
             rejected.append(Reason(
                 "output_limit_exceeded", f"Requested output limit exceeds this model's {model.max_output_tokens} tokens."

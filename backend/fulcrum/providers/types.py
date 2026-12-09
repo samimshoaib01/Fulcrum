@@ -1,0 +1,106 @@
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Literal, Protocol
+
+from fulcrum.prompt_analysis.types import Capability
+
+
+@dataclass(frozen=True)
+class Message:
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
+def estimate_text_tokens(text: str) -> int:
+    """Approximate text tokens from UTF-8 size for routing or mock usage."""
+    return (len(text.encode("utf-8")) + 3) // 4
+
+
+@dataclass(frozen=True)
+class GenerationRequest:
+    model: str
+    messages: tuple[Message, ...]
+    max_output_tokens: int
+    timeout_seconds: float
+
+
+@dataclass(frozen=True)
+class TokenUsage:
+    input_tokens: int | None
+    output_tokens: int | None
+    total_tokens: int | None
+    cached_input_tokens: int | None = None
+    cache_write_input_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    text: str
+    finish_reason: Literal["stop", "length", "unknown"]
+    usage: TokenUsage | None = None
+    provider_request_id: str | None = None
+
+
+class ErrorKind(StrEnum):
+    AUTHENTICATION = "authentication"
+    INVALID_REQUEST = "invalid_request"
+    UNSUPPORTED_CAPABILITY = "unsupported_capability"
+    TIMEOUT = "timeout"
+    RATE_LIMITED = "rate_limited"
+    UNAVAILABLE = "unavailable"
+    MODEL_UNAVAILABLE = "model_unavailable"
+    INVALID_RESPONSE = "invalid_response"
+    CONTENT_FILTERED = "content_filtered"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+
+
+_ERROR_MESSAGES = {
+    ErrorKind.AUTHENTICATION: "The provider rejected its configured credentials.",
+    ErrorKind.INVALID_REQUEST: "The provider rejected the generation request.",
+    ErrorKind.UNSUPPORTED_CAPABILITY: "The provider cannot handle a required capability.",
+    ErrorKind.TIMEOUT: "The provider or generation deadline timed out.",
+    ErrorKind.RATE_LIMITED: "The provider rate limit was reached.",
+    ErrorKind.UNAVAILABLE: "The provider is temporarily unavailable.",
+    ErrorKind.MODEL_UNAVAILABLE: "The requested provider model is unavailable.",
+    ErrorKind.INVALID_RESPONSE: "The provider did not return a usable text response.",
+    ErrorKind.CONTENT_FILTERED: "The provider declined to return content.",
+    ErrorKind.BUDGET_EXHAUSTED: "The next attempt exceeds the remaining estimated cost cap.",
+}
+
+_RETRYABLE = {
+    ErrorKind.TIMEOUT, ErrorKind.RATE_LIMITED, ErrorKind.UNAVAILABLE,
+    ErrorKind.MODEL_UNAVAILABLE, ErrorKind.INVALID_RESPONSE,
+}
+
+
+@dataclass(frozen=True)
+class GenerationError:
+    kind: ErrorKind
+    message: str
+    retryable: bool
+    upstream_status: int | None = None
+
+
+class ProviderError(Exception):
+    """A provider failure safe to show without leaking the upstream error body."""
+
+    def __init__(
+        self,
+        kind: ErrorKind,
+        *,
+        upstream_status: int | None = None,
+        usage: TokenUsage | None = None,
+        provider_request_id: str | None = None,
+    ) -> None:
+        self.details = GenerationError(kind, _ERROR_MESSAGES[kind], kind in _RETRYABLE, upstream_status)
+        self.usage = usage
+        self.provider_request_id = provider_request_id
+        super().__init__(self.details.message)
+
+
+class LLMProvider(Protocol):
+    capabilities: frozenset[Capability]
+
+    def generate(self, request: GenerationRequest) -> GenerationResult:
+        ...

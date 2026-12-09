@@ -17,6 +17,14 @@ class Settings(BaseSettings):
     routing_available_providers: frozenset[str] = frozenset({"mock"})
     routing_cost_reference_usd: Decimal = Field(default=Decimal("0.006"), gt=0, allow_inf_nan=False)
     routing_latency_reference_ms: int = Field(default=1500, gt=0)
+    generation_timeout_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
+    generation_attempt_timeout_seconds: float = Field(default=10.0, gt=0, allow_inf_nan=False)
+    openai_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    groq_api_key: SecretStr | None = None
+    deepseek_api_key: SecretStr | None = None
+    together_api_key: SecretStr | None = None
     ollama_endpoint: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:11434")
     ollama_model: str = ""
     ollama_timeout_seconds: float = Field(default=5.0, gt=0, allow_inf_nan=False)

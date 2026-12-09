@@ -1,1 +1,1 @@
-"""Future adapters for model provider APIs."""
+"""Provider adapters and normalized generation types."""

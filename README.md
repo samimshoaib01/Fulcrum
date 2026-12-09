@@ -11,8 +11,8 @@ Fulcrum is an LLM routing project with a Python and FastAPI backend and a React 
 | `backend/fulcrum/prompt_analysis/` | Heuristic prompt analysis with optional MiniLM and Ollama fallbacks |
 | `backend/fulcrum/model_catalog/` | Model capabilities, pricing, and configurable quality and latency estimates |
 | `backend/fulcrum/routing/` | Eligibility filters, scoring by user preference, and decision explanations |
-| `backend/fulcrum/providers/` | Adapters for model provider APIs |
-| `backend/fulcrum/execution/` | Model calls, deadlines, and fallback |
+| `backend/fulcrum/providers/` | Provider adapters and normalized generation results |
+| `backend/fulcrum/execution/` | Generation attempts, timeouts, usage, and fallback |
 | `backend/fulcrum/storage/` | SQLAlchemy connection setup and measured model performance |
 | `backend/fulcrum/evaluation/` | Benchmarking and policy comparison |
 | `backend/tests/` | Backend tests using pytest |
@@ -220,6 +220,39 @@ The first matching `force_model` rule takes priority over any preference. The na
 Use the returned UUID as `rule_set_id` in `POST /routing/preview`. The `rule_trace` lists matching rules, which ones applied or were skipped, and why. Candidate reasons include the IDs of rules responsible for a boost or rejection. If Fulcrum cannot load the requested rule set, the preview stops before model selection and returns an error.
 
 Rule sets are saved in the configured SQLAlchemy database. Use `GET /routing/rule-sets/{id}` to read a list and `PUT /routing/rule-sets/{id}` to replace it atomically. An empty list clears the rules. These endpoints use UUID-based profiles for local development. For a shared deployment, put them behind authentication and verify ownership before reading, editing, or applying a profile.
+
+## Generate a response
+
+Send a text prompt to `POST /routing/generate`. It accepts the same routing preferences, token estimates, budget, and saved rule set as the preview. The response includes the original routing decision, the model that served the answer, and each attempt with its duration, usage, estimated cost, or error. The default setup runs against the mock provider. [Interactive API docs](http://127.0.0.1:8000/docs)
+
+```bash
+curl -X POST http://127.0.0.1:8000/routing/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"What is the capital of France?","preference":"balanced","max_output_tokens":64}'
+```
+
+The executor falls back after a timeout, rate limit, unavailable model, or unusable response when the routing plan supplies another eligible model and enough budget and time remain. It keeps a cost reserve for failed calls that may have been billed. Credential errors, invalid requests, and content refusals end execution. A forced route has a single candidate. Generation failures return the same response shape with HTTP 502, or HTTP 504 for a timeout.
+
+Usage uses the same input, output, and total token fields across adapters. Cache and reasoning counts are included when reported. Missing values are `null`. Mock usage is simulated, and cost is estimated from the catalog rates on attempts that report both input and output usage.
+
+### Configure providers
+
+Enable each intended model in the [model catalog](#model-catalog) and include its provider in `FULCRUM_ROUTING_AVAILABLE_PROVIDERS`, a JSON list such as `["mock", "ollama"]`. Restart the backend after changing settings. Generation currently supports non-streaming text. The generation router checks that the catalog model and active adapter both support the required capabilities.
+
+| Provider | Backend setting |
+| --- | --- |
+| Mock | Enabled in the default setup |
+| Ollama | `FULCRUM_OLLAMA_ENDPOINT` and optional `FULCRUM_OLLAMA_API_KEY` |
+| OpenAI | `FULCRUM_OPENAI_API_KEY` |
+| Anthropic | `FULCRUM_ANTHROPIC_API_KEY` |
+| Gemini | `FULCRUM_GEMINI_API_KEY` |
+| Groq | `FULCRUM_GROQ_API_KEY` |
+| DeepSeek | `FULCRUM_DEEPSEEK_API_KEY` |
+| Together AI | `FULCRUM_TOGETHER_API_KEY` |
+
+Set credentials in `backend/.env` or the backend process environment. Ollama generation uses the catalog entry's `provider_model`. The `FULCRUM_OLLAMA_MODEL` setting is for the separate classification fallback. Use the same [live test command](#run-the-live-pipeline-tests) to exercise real Ollama generation and verify its reported usage. The hosted provider tests use simulated HTTP responses.
+
+`FULCRUM_GENERATION_TIMEOUT_SECONDS` and `FULCRUM_GENERATION_ATTEMPT_TIMEOUT_SECONDS` default to 30 and 10 seconds. Each provider call uses the smaller of its attempt timeout and the time remaining for generation.
 
 ## Database configuration
 

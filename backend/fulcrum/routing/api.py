@@ -1,11 +1,13 @@
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from fulcrum.execution import ExecutionResult, ModelExecutor
 from fulcrum.prompt_analysis import AttachmentKind, PromptAnalysis, PromptAnalyzer
+from fulcrum.providers.types import ErrorKind, Message, estimate_text_tokens
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
 from fulcrum.storage.routing_rules import RoutingRuleStore, UnknownRuleModel
 
@@ -36,6 +38,11 @@ class RoutingPreview(BaseModel):
     input_tokens_source: Literal["estimate", "provided"]
     measurements_available: bool
     rule_set_id: UUID | None = None
+
+
+class GenerationResponse(BaseModel):
+    routing: RoutingPreview
+    execution: ExecutionResult
 
 
 def _get_rules(store: RoutingRuleStore, rule_set_id: UUID) -> SavedRuleSet:
@@ -78,10 +85,8 @@ def replace_rule_set(rule_set_id: UUID, body: RoutingRules, request: Request) ->
     return saved
 
 
-@api.post("/preview")
-def preview(body: RoutingPreviewRequest, request: Request) -> RoutingPreview:
+def _plan(body: RoutingPreviewRequest, request: Request, model_router: ModelRouter) -> RoutingPreview:
     analyzer: PromptAnalyzer = request.app.state.prompt_analyzer
-    model_router: ModelRouter = request.app.state.model_router
     store: MeasuredPerformanceStore = request.app.state.performance_store
     rules = (
         _get_rules(request.app.state.routing_rule_store, body.rule_set_id)
@@ -91,7 +96,7 @@ def preview(body: RoutingPreviewRequest, request: Request) -> RoutingPreview:
     input_tokens = body.input_tokens
     if input_tokens is None:
         # A cheap approximation for previews. Callers can supply token counts for the full input.
-        input_tokens = (len(body.prompt.encode("utf-8")) + 3) // 4
+        input_tokens = estimate_text_tokens(body.prompt)
 
     try:
         available = not analysis.needs_clarification and store.is_initialized()
@@ -109,3 +114,21 @@ def preview(body: RoutingPreviewRequest, request: Request) -> RoutingPreview:
         measurements_available=available,
         rule_set_id=body.rule_set_id,
     )
+
+
+@api.post("/preview")
+def preview(body: RoutingPreviewRequest, request: Request) -> RoutingPreview:
+    return _plan(body, request, request.app.state.model_router)
+
+
+@api.post("/generate", responses={
+    502: {"model": GenerationResponse, "description": "Generation failed"},
+    504: {"model": GenerationResponse, "description": "Generation timed out"},
+})
+def generate(body: RoutingPreviewRequest, request: Request, response: Response) -> GenerationResponse:
+    plan = _plan(body, request, request.app.state.generation_router)
+    executor: ModelExecutor = request.app.state.model_executor
+    execution = executor.generate(plan.decision, (Message("user", body.prompt),))
+    if execution.status == "failed":
+        response.status_code = 504 if execution.error and execution.error.kind == ErrorKind.TIMEOUT else 502
+    return GenerationResponse(routing=plan, execution=execution)
