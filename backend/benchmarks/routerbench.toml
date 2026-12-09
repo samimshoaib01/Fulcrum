@@ -1,0 +1,41 @@
+# Illustrative historical estimates for replay. RouterBench supplies the outcomes
+# and costs reported in the results. These estimates only drive model selection.
+
+[models."together:mistral-7b"]
+provider = "together"
+provider_model = "mistralai/mistral-7b-chat"
+context_window_tokens = 8192
+max_output_tokens = 4096
+input_usd_per_million_tokens = "0.20"
+output_usd_per_million_tokens = "0.20"
+estimated_p95_latency_ms = 450
+quality.general = { easy = 0.78, medium = 0.62, hard = 0.42 }
+quality.factual = { easy = 0.81, medium = 0.64, hard = 0.45 }
+quality.math = { easy = 0.76, medium = 0.54, hard = 0.34 }
+quality.coding = { easy = 0.70, medium = 0.58, hard = 0.43 }
+
+[models."together:mixtral-8x7b"]
+provider = "together"
+provider_model = "mistralai/mixtral-8x7b-chat"
+context_window_tokens = 32768
+max_output_tokens = 4096
+input_usd_per_million_tokens = "0.60"
+output_usd_per_million_tokens = "0.60"
+estimated_p95_latency_ms = 800
+quality.general = { easy = 0.83, medium = 0.75, hard = 0.61 }
+quality.factual = { easy = 0.83, medium = 0.76, hard = 0.64 }
+quality.math = { easy = 0.81, medium = 0.74, hard = 0.60 }
+quality.coding = { easy = 0.85, medium = 0.78, hard = 0.69 }
+
+[models."openai:gpt-4-1106-preview"]
+provider = "openai"
+provider_model = "gpt-4-1106-preview"
+context_window_tokens = 128000
+max_output_tokens = 4096
+input_usd_per_million_tokens = "10"
+output_usd_per_million_tokens = "30"
+estimated_p95_latency_ms = 1700
+quality.general = { easy = 0.90, medium = 0.87, hard = 0.85 }
+quality.factual = { easy = 0.93, medium = 0.90, hard = 0.87 }
+quality.math = { easy = 0.93, medium = 0.90, hard = 0.84 }
+quality.coding = { easy = 0.95, medium = 0.91, hard = 0.87 }

@@ -299,6 +299,47 @@ Savings compare the catalog price of the chosen model for the served answer's to
 
 Billing profiles use local UUIDs in this setup. A shared deployment needs authentication, profile ownership checks, and server-side profile assignment so callers cannot omit or switch profiles to bypass their budget.
 
+## Benchmark the router
+
+From `backend/`, run the evaluation CLI on one benchmark at a time. It uses the same cases for the cost, speed, quality, and balanced modes and every requested fixed model. Fixed models use the same generation settings and can retry their own calls. Live runs use the configured analyzer and adapters and hold learning, exploration, and saved rules out of the experiment. The runner does not read or update the application's history or billing database.
+
+### Live generation
+
+Use the published [GSM8K test JSONL](https://github.com/openai/grade-school-math/tree/master/grade_school_math/data), [HumanEval JSONL or compressed JSONL](https://github.com/openai/human-eval/tree/master/data), or the `test` directory of the [original MMLU CSV archive](https://github.com/hendrycks/test). MMLU also accepts a single subject CSV. These are zero-shot chat evaluations. Each prompt has the same output instructions for all arms.
+
+```bash
+python -m fulcrum.evaluation gsm8k /path/to/test.jsonl \
+  --fixed mock:fast --fixed mock:reasoning --limit 10 --output /tmp/gsm8k-smoke.json
+
+python -m fulcrum.evaluation mmlu /path/to/data/test \
+  --fixed mock:fast --fixed mock:reasoning --limit 10
+
+docker pull python:3.11-slim
+python -m fulcrum.evaluation humaneval /path/to/HumanEval.jsonl.gz \
+  --fixed mock:fast --fixed mock:reasoning --limit 3
+```
+
+Mock runs check the evaluation pipeline. For meaningful model results, enable your providers and catalog entries, then replace the mock IDs. Repeat `--model` to restrict the routing pool. Without it, Fulcrum uses all enabled models with configured adapters. A live case makes at least one generation call per arm when all arms can route, with additional calls possible on retries or fallback. The default sample is 20 cases with seed 42. Use `--limit 0` to run every case.
+
+GSM8K compares normalized final numbers. MMLU compares the final option with the answer key. HumanEval uses each problem's reference tests and a new network-disabled, non-root Docker container per completion, with no host mounts and limits on CPU, memory, and time. Docker must be running and the image must already be local. Set `--human-eval-image` to pin a different local image or digest. The runner has no host-execution path for generated code.
+
+### Offline RouterBench replay
+
+Use the published [RouterBench zero-shot dataset](https://huggingface.co/datasets/withmartian/routerbench). Export `sample_id`, `eval_name`, `prompt`, and each selected model's score and `|total_cost` columns as CSV or JSONL. The release is a Python pickle, so only deserialize a trusted copy from the publisher. For a trusted local download, pandas can export it with `pd.read_pickle("routerbench_0shot.pkl").to_csv("routerbench.csv", index=False)`. The runner accepts the resulting data files and never deserializes pickle.
+
+```bash
+python -m fulcrum.evaluation routerbench /path/to/routerbench.csv \
+  --catalog benchmarks/routerbench.toml \
+  --replay-model together:mistral-7b=mistralai/mistral-7b-chat \
+  --replay-model together:mixtral-8x7b=mistralai/mixtral-8x7b-chat \
+  --replay-model openai:gpt-4-1106-preview=gpt-4-1106-preview \
+  --fixed together:mistral-7b --fixed openai:gpt-4-1106-preview --limit 0
+```
+
+The replay catalog has illustrative historical estimates to drive selection. The report uses the dataset's recorded quality and cost. The replay uses heuristics and looks up the selected model's result. It has no provider calls, measured latency, or simulated retries and fallbacks.
+
+The JSON report includes a case fingerprint, the model catalog used, per-case decisions, results by task group, and direct comparisons with each fixed baseline. Compare pass rate, mean score, estimated generation cost per pass, and live p95 latency. Live latency covers prompt analysis, routing, and generation, including retries, and excludes grading. Calls without complete usage reduce cost coverage, and the report omits total-cost comparisons when either arm has incomplete coverage.
+
 ## Database configuration
 
 The default URL is `sqlite:///./fulcrum.db`. SQLite creates the file in `backend/` when the health endpoint first connects, provided you start the server there. To change the URL, copy `backend/.env.example` to `backend/.env` and edit `FULCRUM_DATABASE_URL`, or set it in your shell. Shell settings take precedence.
