@@ -10,6 +10,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    inspect,
     select,
 )
 from sqlalchemy.engine import Engine
@@ -62,6 +63,9 @@ class MeasuredPerformanceStore:
     def initialize(self) -> None:
         # Call during setup, before using the store.
         _metadata.create_all(self._engine)
+
+    def is_initialized(self) -> bool:
+        return inspect(self._engine).has_table(_measurements.name)
 
     def record(
         self,

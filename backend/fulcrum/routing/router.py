@@ -1,0 +1,241 @@
+from collections.abc import Callable, Collection
+from dataclasses import replace
+
+from fulcrum.model_catalog import ModelCatalog, ModelMeasurements, ModelSpec, Provider
+from fulcrum.prompt_analysis import Capability, ComplexityLevel, PromptAnalysis, TaskType
+
+from .types import (
+    CandidateDecision,
+    Preference,
+    Reason,
+    RoutingDecision,
+    RoutingOptions,
+    RoutingPolicy,
+    Score,
+    Weights,
+)
+
+
+_WEIGHTS = {
+    Preference.COST: Weights(0.70, 0.15, 0.15),
+    Preference.SPEED: Weights(0.15, 0.70, 0.15),
+    Preference.QUALITY: Weights(0.15, 0.15, 0.70),
+    Preference.BALANCED: Weights(1 / 3, 1 / 3, 1 / 3),
+}
+_LEVEL_ORDER = tuple(ComplexityLevel)
+MeasurementLookup = Callable[[str, TaskType, ComplexityLevel], ModelMeasurements]
+
+
+def _quality_rejections(
+    candidate: CandidateDecision, levels: tuple[ComplexityLevel, ...], floor: float
+) -> tuple[Reason, ...]:
+    reasons = []
+    for level in levels:
+        quality = candidate.scores[level].expected_quality.value
+        if quality is None:
+            reasons.append(Reason(
+                "quality_unknown", f"No quality estimate for {level.value} complexity to check against {floor:.2f}."
+            ))
+        elif quality < floor:
+            reasons.append(Reason(
+                "quality_below_minimum", f"{level.value.title()} quality {quality:.2f} is below {floor:.2f}."
+            ))
+    return tuple(reasons)
+
+
+def _rank(
+    candidates: Collection[CandidateDecision], level: ComplexityLevel
+) -> list[CandidateDecision]:
+    return sorted(candidates, key=lambda model: (
+        -round(model.scores[level].total, 12),
+        model.scores[level].expected_quality.value is None,
+        -model.scores[level].quality,
+        model.expected_cost_usd,
+        model.model_id,
+    ))
+
+
+class ModelRouter:
+    def __init__(
+        self,
+        catalog: ModelCatalog,
+        available_providers: Collection[Provider],
+        policy: RoutingPolicy | None = None,
+    ) -> None:
+        self._catalog = catalog
+        self._available_providers = frozenset(available_providers)
+        self._policy = policy if policy is not None else RoutingPolicy()
+
+    def route(
+        self,
+        analysis: PromptAnalysis,
+        input_tokens: int,
+        options: RoutingOptions | None = None,
+        *,
+        measurements: MeasurementLookup | None = None,
+    ) -> RoutingDecision:
+        if type(input_tokens) is not int or input_tokens < 0:
+            raise ValueError("input_tokens must be a nonnegative integer")
+
+        options = options if options is not None else RoutingOptions()
+        weights = _WEIGHTS[options.preference]
+        required = analysis.required_capabilities | options.required_capabilities
+        primary = analysis.complexity_level
+        levels = tuple(dict.fromkeys((primary, *analysis.plausible_complexity_levels)))
+        expected_output = options.output_estimate()
+        candidates: dict[str, CandidateDecision] = {}
+        reasons: list[Reason] = []
+        ranking_level = primary
+
+        if analysis.needs_clarification:
+            reasons.append(Reason("missing_prompt_details", "Provide the missing details before routing."))
+        else:
+            for model_id, model in self._catalog.models.items():
+                candidate = self._evaluate(
+                    model_id, model, analysis.task_type, levels, required,
+                    input_tokens, options, measurements,
+                )
+                candidates[model_id] = candidate
+
+        eligible = [candidate for candidate in candidates.values() if not candidate.reasons]
+        ranked = _rank(eligible, primary)
+        hardest = max(levels, key=_LEVEL_ORDER.index)
+        if ranked and hardest != ComplexityLevel.EASY and any(
+            _rank(eligible, level)[0].model_id != ranked[0].model_id for level in levels[1:]
+        ):
+            ranked, ranking_level = self._apply_uncertainty_floor(
+                ranked, candidates, primary, hardest, reasons
+            )
+
+        if ranked:
+            self._explain_ranking(ranked, candidates, ranking_level)
+            status = "selected"
+        elif analysis.needs_clarification:
+            status = "needs_clarification"
+        else:
+            status = "no_eligible_models"
+            reasons.append(Reason(
+                "no_eligible_models", "No configured model meets the request requirements. Review the model rejections."
+            ))
+
+        return RoutingDecision(
+            status=status,
+            selected_model_id=ranked[0].model_id if ranked else None,
+            fallback_model_ids=tuple(candidate.model_id for candidate in ranked[1:]),
+            candidates=tuple(candidates.values()),
+            reasons=tuple(reasons),
+            preference=options.preference,
+            weights=weights,
+            policy=self._policy,
+            required_capabilities=tuple(sorted(required)),
+            considered_levels=levels,
+            ranking_level=ranking_level if ranked else None,
+            input_tokens=input_tokens,
+            expected_output_tokens=expected_output,
+            max_output_tokens=options.max_output_tokens,
+            max_cost_usd=options.max_cost_usd,
+            min_quality=options.min_quality,
+        )
+
+    def _evaluate(
+        self,
+        model_id: str,
+        model: ModelSpec,
+        task: TaskType,
+        levels: tuple[ComplexityLevel, ...],
+        capabilities: frozenset[Capability],
+        input_tokens: int,
+        options: RoutingOptions,
+        measurements: MeasurementLookup | None,
+    ) -> CandidateDecision:
+        expected_cost = model.estimate_token_cost(input_tokens, options.output_estimate())
+        reserved_cost = model.estimate_token_cost(input_tokens, options.max_output_tokens)
+        rejected = []
+        if not model.enabled:
+            rejected.append(Reason("disabled", "This model is disabled in the catalog."))
+        if model.provider not in self._available_providers:
+            rejected.append(Reason("provider_unavailable", f"The {model.provider.value} provider is unavailable."))
+        missing = capabilities - model.capabilities
+        if missing:
+            rejected.append(Reason("missing_capabilities", f"Missing capabilities: {', '.join(sorted(missing))}."))
+        if options.max_output_tokens > model.max_output_tokens:
+            rejected.append(Reason(
+                "output_limit_exceeded", f"Requested output limit exceeds this model's {model.max_output_tokens} tokens."
+            ))
+        if input_tokens + options.max_output_tokens > model.context_window_tokens:
+            rejected.append(Reason(
+                "context_window_exceeded", f"Input and reserved output exceed this model's {model.context_window_tokens} tokens."
+            ))
+        if options.max_cost_usd is not None and reserved_cost > options.max_cost_usd:
+            rejected.append(Reason(
+                "budget_exceeded", f"Reserved token cost of ${reserved_cost:f} exceeds the ${options.max_cost_usd:f} cap."
+            ))
+
+        scores = {}
+        if not rejected:
+            weights = _WEIGHTS[options.preference]
+            affordability = 1 - float(min(1, expected_cost / self._policy.cost_reference_usd))
+            for level in levels:
+                measured = measurements(model_id, task, level) if measurements is not None else None
+                performance = self._catalog.performance_for(model_id, task, level, measurements=measured)
+                latency = performance.p95_latency_ms.value
+                speed = 0.0 if latency is None else 1 - min(1, latency / self._policy.latency_reference_ms)
+                quality = performance.quality.value
+                quality_score = self._policy.unknown_quality_score if quality is None else quality
+                total = weights.cost * affordability + weights.speed * speed + weights.quality * quality_score
+                scores[level] = Score(affordability, speed, quality_score, total, performance.p95_latency_ms, performance.quality)
+
+        candidate = CandidateDecision(
+            model_id, model.provider, model.provider_model, expected_cost, reserved_cost,
+            "rejected", tuple(rejected), scores,
+        )
+        if not rejected and options.min_quality is not None:
+            candidate = replace(candidate, reasons=_quality_rejections(candidate, levels, options.min_quality))
+        return candidate
+
+    def _apply_uncertainty_floor(
+        self,
+        ranked: list[CandidateDecision],
+        candidates: dict[str, CandidateDecision],
+        primary: ComplexityLevel,
+        hardest: ComplexityLevel,
+        reasons: list[Reason],
+    ) -> tuple[list[CandidateDecision], ComplexityLevel]:
+        floor = self._policy.uncertain_quality_floor
+        reasons.append(Reason(
+            "complexity_safeguard",
+            f"The top model changed across plausible levels. Required quality of {floor:.2f} at {hardest.value} complexity.",
+        ))
+        remaining = []
+        for candidate in ranked:
+            rejected = _quality_rejections(candidate, (hardest,), floor)
+            if rejected:
+                candidates[candidate.model_id] = replace(candidate, reasons=rejected)
+            else:
+                remaining.append(candidate)
+
+        if remaining and remaining[0].model_id != ranked[0].model_id:
+            return _rank(remaining, hardest), hardest
+        return remaining, primary
+
+    @staticmethod
+    def _explain_ranking(
+        ranked: list[CandidateDecision],
+        candidates: dict[str, CandidateDecision],
+        level: ComplexityLevel,
+    ) -> None:
+        best_score = ranked[0].scores[level].total
+        for rank, candidate in enumerate(ranked, start=1):
+            score = candidate.scores[level].total
+            if rank == 1:
+                outcome = Reason("top_rank", f"Ranked first at {level.value} complexity with a weighted score of {score:.4f}.")
+            elif round(score, 12) == round(best_score, 12):
+                outcome = Reason("tie_break", f"Tied on weighted score and placed #{rank} by the tie-break rules.")
+            else:
+                outcome = Reason("lower_score", f"Ranked #{rank} with a weighted score of {score:.4f} and remains a fallback.")
+            other = ()
+            if candidate.scores[level].expected_quality.source == "unknown":
+                other = (Reason("unknown_quality_prior", "Used the configured ranking score for unknown quality."),)
+            candidates[candidate.model_id] = replace(
+                candidate, status="selected" if rank == 1 else "fallback", rank=rank, reasons=(outcome, *other)
+            )

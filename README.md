@@ -10,6 +10,7 @@ Fulcrum is an LLM routing project with a Python and FastAPI backend and a React 
 | `backend/fulcrum/config.py` | Settings loaded from the environment or `backend/.env` |
 | `backend/fulcrum/prompt_analysis/` | Heuristic prompt analysis with optional MiniLM and Ollama fallbacks |
 | `backend/fulcrum/model_catalog/` | Model capabilities, pricing, and configurable quality and latency estimates |
+| `backend/fulcrum/routing/` | Eligibility filters, scoring by user preference, and decision explanations |
 | `backend/fulcrum/providers/` | Adapters for model provider APIs |
 | `backend/fulcrum/execution/` | Model calls, deadlines, and fallback |
 | `backend/fulcrum/storage/` | SQLAlchemy connection setup and measured model performance |
@@ -167,6 +168,26 @@ print(catalog.performance_for("mock:fast", TaskType.CODING, ComplexityLevel.HARD
 Quality uses a score for the exact task and complexity when configured, then the default for that task. A missing task score returns an unknown value. Zero is a valid score.
 
 Record benchmark or telemetry summaries with `MeasuredPerformanceStore.record()`. Create the store with the configured SQLAlchemy engine and catalog, and call `initialize()` once during setup to create the measurements table. Each reading includes a value and sample count and is scoped to the registry ID, provider model, task, and complexity. The catalog file keeps its original estimates. Pass `store.latest(model_id, task, complexity)` to `catalog.performance_for(..., measurements=...)` to resolve the effective values. By default, the latest latency summary needs 20 samples and the latest quality summary needs five. Callers can override both minimums, and each result reports its source and measured sample count.
+
+## Preview a routing decision
+
+Start FastAPI and try `POST /routing/preview` in the interactive API docs. The preview analyzes the prompt and ranks models. The endpoint returns a routing plan before any answer generation. [Interactive API docs](http://127.0.0.1:8000/docs)
+
+```bash
+curl -X POST http://127.0.0.1:8000/routing/preview \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"What is the capital of France?","preference":"balanced","input_tokens":32}'
+```
+
+Set `preference` to `cost`, `speed`, `quality`, or `balanced`. The first three assign 70% weight to their chosen criterion and 15% to each of the others. Balanced uses equal weights. Set `FULCRUM_ROUTING_AVAILABLE_PROVIDERS` to a JSON list of available provider names. It defaults to `["mock"]`. The catalog must also enable each model you want considered.
+
+Use `required_capabilities` to add explicit requirements and `attachments` to supply attachment kinds. Models must fit the input and `max_output_tokens` reserve, and must fit `max_cost_usd` when provided. Input tokens are estimated from the prompt text if omitted. For attachments, provide `input_tokens` for the full input. Cost uses configured token prices, with `expected_output_tokens` for scoring and `max_output_tokens` for checking the cap.
+
+The response contains the selected model, ranked fallback IDs, and reasons and scores for each model. The scoring references default to USD 0.006 per request and 1,500 ms p95 latency. Override them with `FULCRUM_ROUTING_COST_REFERENCE_USD` and `FULCRUM_ROUTING_LATENCY_REFERENCE_MS`. Lower cost and latency score higher, with the score reaching zero at its reference point. Measured values are used when enough samples exist. Unknown quality uses a ranking score of 0.35 and remains unknown in the trace.
+
+An explicit `min_quality` applies at every plausible complexity level. If different plausible levels favor different models, the router requires a quality score of at least 0.70 at the hardest plausible level. If the original winner fails this check, the router ranks the remaining candidates at that level.
+
+The preview returns `no_eligible_models` with an empty fallback list when every candidate fails a requirement. The rejections indicate which requirement to review. An underspecified prompt such as “Fix my code” returns `needs_clarification`. Invalid request fields return HTTP 422.
 
 ## Database configuration
 
