@@ -12,8 +12,10 @@ from fulcrum.prompt_analysis import create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
 from fulcrum.routing import ModelRouter, RoutingPolicy
 from fulcrum.routing.api import api as routing_api
+from fulcrum.routing.learning import ThompsonExploration
 from fulcrum.storage.database import check_connection, make_engine
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
+from fulcrum.storage.routing_history import RoutingHistoryStore
 from fulcrum.storage.routing_rules import RoutingRuleStore
 
 
@@ -33,6 +35,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.model_router = ModelRouter(catalog, providers, policy)
             app.state.performance_store = MeasuredPerformanceStore(engine, catalog)
             app.state.routing_rule_store = RoutingRuleStore(engine, catalog)
+            app.state.routing_history_store = RoutingHistoryStore(engine)
+            app.state.routing_exploration = ThompsonExploration(active_settings.routing_exploration_rate)
             with create_prompt_analyzer(active_settings) as analyzer:
                 async with httpx2.AsyncClient() as provider_client:
                     adapters = make_providers(active_settings, provider_client)

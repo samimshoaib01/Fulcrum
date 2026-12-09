@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     routing_available_providers: frozenset[str] = frozenset({"mock"})
     routing_cost_reference_usd: Decimal = Field(default=Decimal("0.006"), gt=0, allow_inf_nan=False)
     routing_latency_reference_ms: int = Field(default=1500, gt=0)
+    routing_exploration_rate: float = Field(default=0.05, ge=0, le=1, allow_inf_nan=False)
     generation_timeout_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
     generation_attempt_timeout_seconds: float = Field(default=10.0, gt=0, allow_inf_nan=False)
     generation_max_retries: int = Field(default=1, ge=0, le=5)

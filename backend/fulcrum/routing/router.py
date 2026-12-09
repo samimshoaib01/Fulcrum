@@ -4,6 +4,7 @@ from dataclasses import replace
 from fulcrum.model_catalog import ModelCatalog, ModelMeasurements, ModelSpec, Provider
 from fulcrum.prompt_analysis import Capability, ComplexityLevel, PromptAnalysis, TaskType
 
+from .learning import ExplorationTrace, FeedbackCounts, LearningSnapshot, ThompsonExploration, quality_belief
 from .rules import ForceModel, PreferModel, RoutingRules, RuleEffects, resolve_rules
 from .types import (
     CandidateDecision,
@@ -32,7 +33,9 @@ def _quality_rejections(
 ) -> tuple[Reason, ...]:
     reasons = []
     for level in levels:
-        quality = candidate.scores[level].expected_quality.value
+        score = candidate.scores[level]
+        base = score.expected_quality.value
+        quality = min(base, score.quality) if base is not None else None
         if quality is None:
             reasons.append(Reason(
                 "quality_unknown", f"No quality estimate for {level.value} complexity to check against {floor:.2f}."
@@ -82,6 +85,8 @@ class ModelRouter:
         *,
         measurements: MeasurementLookup | None = None,
         rules: RoutingRules | None = None,
+        learning: LearningSnapshot | None = None,
+        exploration: ThompsonExploration | None = None,
     ) -> RoutingDecision:
         if type(input_tokens) is not int or input_tokens < 0:
             raise ValueError("input_tokens must be a nonnegative integer")
@@ -103,7 +108,7 @@ class ModelRouter:
             for model_id, model in self._catalog.models.items():
                 candidate = self._evaluate(
                     model_id, model, analysis.task_type, levels, required,
-                    input_tokens, options, effects, measurements,
+                    input_tokens, options, effects, measurements, learning,
                 )
                 candidates[model_id] = candidate
 
@@ -122,8 +127,16 @@ class ModelRouter:
         elif effects.prefer is not None:
             ranked, boosted = self._apply_preference(ranked, ranking_level, effects)
 
+        explored = None
         if ranked:
-            self._explain_ranking(ranked, candidates, ranking_level, effects)
+            if exploration is not None:
+                explored = exploration.choose(
+                    ranked, ranking_level, weights, forced=effects.force is not None,
+                    quality_floor=self._policy.uncertain_quality_floor,
+                )
+                if explored.chosen_model_id != explored.baseline_model_id:
+                    ranked = sorted(ranked, key=lambda candidate: candidate.model_id != explored.chosen_model_id)
+            self._explain_ranking(ranked, candidates, ranking_level, effects, explored)
             status = "selected"
         elif analysis.needs_clarification:
             status = "needs_clarification"
@@ -152,6 +165,7 @@ class ModelRouter:
             min_quality=options.min_quality,
             effective_max_cost_usd=effects.max_cost_usd,
             rule_trace=effects.explain(boosted),
+            exploration=explored,
         )
 
     def _evaluate(
@@ -165,6 +179,7 @@ class ModelRouter:
         options: RoutingOptions,
         effects: RuleEffects,
         measurements: MeasurementLookup | None,
+        learning: LearningSnapshot | None,
     ) -> CandidateDecision:
         expected_cost = model.estimate_token_cost(input_tokens, options.output_estimate())
         reserved_cost = model.estimate_token_cost(input_tokens, options.max_output_tokens)
@@ -210,8 +225,17 @@ class ModelRouter:
                 speed = 0.0 if latency is None else 1 - min(1, latency / self._policy.latency_reference_ms)
                 quality = performance.quality.value
                 quality_score = self._policy.unknown_quality_score if quality is None else quality
+                belief = None
+                if learning is not None:
+                    feedback = learning.get((model_id, model.provider_model, level), FeedbackCounts())
+                    belief = quality_belief(quality_score, feedback)
+                    if feedback.positive or feedback.negative:
+                        quality_score = belief.mean
                 total = weights.cost * affordability + weights.speed * speed + weights.quality * quality_score
-                scores[level] = Score(affordability, speed, quality_score, total, performance.p95_latency_ms, performance.quality)
+                scores[level] = Score(
+                    affordability, speed, quality_score, total, performance.p95_latency_ms,
+                    performance.quality, quality_belief=belief,
+                )
 
         candidate = CandidateDecision(
             model_id, model.provider, model.provider_model, expected_cost, reserved_cost,
@@ -318,20 +342,31 @@ class ModelRouter:
         candidates: dict[str, CandidateDecision],
         level: ComplexityLevel,
         effects: RuleEffects,
+        exploration: ExplorationTrace | None,
     ) -> None:
         best_score = ranked[0].scores[level].total
+        sampled = exploration is not None and exploration.reason == "sampled"
         for rank, candidate in enumerate(ranked, start=1):
-            score = candidate.scores[level].total
+            breakdown = candidate.scores[level]
+            score = breakdown.total
             if rank == 1 and effects.force is not None:
                 outcome = Reason("forced_by_rule", "Selected the required model after eligibility checks.", (effects.force.id,))
+            elif rank == 1 and sampled:
+                outcome = Reason("thompson_sample", "Won the quality sample among eligible close alternatives.")
             elif rank == 1:
                 outcome = Reason("top_rank", f"Ranked first at {level.value} complexity with a weighted score of {score:.4f}.")
+            elif sampled:
+                outcome = Reason("baseline_fallback", f"Remains an eligible fallback with baseline score {score:.4f}.")
             elif round(score, 12) == round(best_score, 12):
                 outcome = Reason("tie_break", f"Tied on weighted score and placed #{rank} by the tie-break rules.")
             else:
                 outcome = Reason("lower_score", f"Ranked #{rank} with a weighted score of {score:.4f} and remains a fallback.")
             other = ()
-            if candidate.scores[level].expected_quality.source == "unknown":
+            belief = breakdown.quality_belief
+            if belief is not None and (belief.feedback.positive or belief.feedback.negative):
+                count = belief.feedback.positive + belief.feedback.negative
+                other = (Reason("learned_quality", f"Used a quality estimate of {belief.mean:.3f} from {count} ratings and the prior."),)
+            elif breakdown.expected_quality.source == "unknown":
                 other = (Reason("unknown_quality_prior", "Used the configured ranking score for unknown quality."),)
             if candidate.scores[level].preference_boost and effects.prefer is not None:
                 other += (Reason("preferred_by_rule", "Applied the saved preference boost.", (effects.prefer.id,)),)

@@ -1,8 +1,11 @@
+import logging
+from decimal import Decimal
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -10,14 +13,17 @@ from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
 from fulcrum.prompt_analysis import AttachmentKind, PromptAnalysis, PromptAnalyzer
 from fulcrum.providers.types import ErrorKind, Message, estimate_text_tokens
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
+from fulcrum.storage.routing_history import FeedbackUnavailable, FeedbackUpdate, RequestHistory, RoutingHistoryStore
 from fulcrum.storage.routing_rules import RoutingRuleStore, UnknownRuleModel
 
+from .learning import ThompsonExploration
 from .router import ModelRouter
 from .rules import RoutingRules, SavedRuleSet
 from .types import RoutingDecision, RoutingOptions
 
 
 api = APIRouter(prefix="/routing", tags=["routing"])
+logger = logging.getLogger(__name__)
 
 
 class RoutingPreviewRequest(RoutingOptions):
@@ -42,6 +48,8 @@ class RoutingPreview(BaseModel):
 
 
 class GenerationResponse(BaseModel):
+    request_id: UUID
+    history_saved: bool
     routing: RoutingPreview
     execution: ExecutionResult
 
@@ -86,7 +94,12 @@ def replace_rule_set(rule_set_id: UUID, body: RoutingRules, request: Request) ->
     return saved
 
 
-def _plan(body: RoutingPreviewRequest, request: Request, model_router: ModelRouter) -> RoutingPreview:
+def _plan(
+    body: RoutingPreviewRequest,
+    request: Request,
+    model_router: ModelRouter,
+    exploration: ThompsonExploration | None = None,
+) -> RoutingPreview:
     analyzer: PromptAnalyzer = request.app.state.prompt_analyzer
     store: MeasuredPerformanceStore = request.app.state.performance_store
     rules = (
@@ -99,14 +112,26 @@ def _plan(body: RoutingPreviewRequest, request: Request, model_router: ModelRout
         # A cheap approximation for previews. Callers can supply token counts for the full input.
         input_tokens = estimate_text_tokens(body.prompt)
 
+    learning = {}
+    if not analysis.needs_clarification:
+        history: RoutingHistoryStore = request.app.state.routing_history_store
+        levels = (analysis.complexity_level, *analysis.plausible_complexity_levels)
+        try:
+            learning = history.learning_snapshot(analysis.task_type, levels)
+        except SQLAlchemyError:
+            logger.warning("Routing feedback state is unavailable.")
+
     try:
         available = not analysis.needs_clarification and store.is_initialized()
         decision = model_router.route(
-            analysis, input_tokens, body, measurements=store.latest if available else None, rules=rules,
+            analysis, input_tokens, body, measurements=store.latest if available else None,
+            rules=rules, learning=learning, exploration=exploration,
         )
     except SQLAlchemyError:
         available = False
-        decision = model_router.route(analysis, input_tokens, body, rules=rules)
+        decision = model_router.route(
+            analysis, input_tokens, body, rules=rules, learning=learning, exploration=exploration,
+        )
 
     return RoutingPreview(
         analysis=analysis,
@@ -128,17 +153,71 @@ def provider_health(request: Request) -> tuple[ProviderHealth, ...]:
     return executor.provider_health()
 
 
+@api.get("/requests/{request_id}")
+def request_history(request_id: UUID, request: Request) -> RequestHistory:
+    store: RoutingHistoryStore = request.app.state.routing_history_store
+    try:
+        history = store.get(request_id)
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="Routing history is unavailable.") from error
+    if history is None:
+        raise HTTPException(status_code=404, detail="Routing request was not found.")
+    return history
+
+
+@api.put("/requests/{request_id}/feedback")
+def update_feedback(request_id: UUID, body: FeedbackUpdate, request: Request) -> FeedbackUpdate:
+    store: RoutingHistoryStore = request.app.state.routing_history_store
+    try:
+        updated = store.set_feedback(request_id, body.rating)
+    except FeedbackUnavailable as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="Routing feedback is unavailable.") from error
+    if not updated:
+        raise HTTPException(status_code=404, detail="Routing request was not found.")
+    return body
+
+
 @api.post("/generate", responses={
     502: {"model": GenerationResponse, "description": "Generation failed"},
     503: {"model": GenerationResponse, "description": "Provider circuit is temporarily open"},
     504: {"model": GenerationResponse, "description": "Generation timed out"},
 })
 async def generate(body: RoutingPreviewRequest, request: Request, response: Response) -> GenerationResponse:
-    plan = await run_in_threadpool(_plan, body, request, request.app.state.generation_router)
+    plan = await run_in_threadpool(
+        _plan, body, request, request.app.state.generation_router, request.app.state.routing_exploration,
+    )
+    history: RoutingHistoryStore = request.app.state.routing_history_store
+    try:
+        request_id = await run_in_threadpool(
+            history.begin, plan.analysis.task_type,
+            plan.decision.ranking_level or plan.analysis.complexity_level,
+            plan.model_dump(mode="json"),
+        )
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="Routing history is unavailable. Generation did not start.") from error
+
     executor: ModelExecutor = request.app.state.model_executor
     execution = await executor.generate(plan.decision, (Message("user", body.prompt),))
+    served = next((item for item in plan.decision.candidates if item.model_id == execution.served_model_id), None)
+    history_saved = True
+    try:
+        await run_in_threadpool(
+            history.finish, request_id, execution.status,
+            jsonable_encoder(execution.attempts, custom_encoder={Decimal: str}),
+            jsonable_encoder(execution.error),
+            served.model_id if served is not None else None,
+            served.provider_model if served is not None else None,
+        )
+    except SQLAlchemyError:
+        # Return any paid response and leave the original history entry pending.
+        history_saved = False
+        logger.warning("Could not finalize routing history for request %s", request_id)
     if execution.status == "failed":
         status_by_error = {ErrorKind.CIRCUIT_OPEN: 503, ErrorKind.TIMEOUT: 504}
         kind = execution.error.kind if execution.error is not None else None
         response.status_code = status_by_error.get(kind, 502)
-    return GenerationResponse(routing=plan, execution=execution)
+    return GenerationResponse(
+        request_id=request_id, history_saved=history_saved, routing=plan, execution=execution,
+    )

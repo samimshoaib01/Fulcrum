@@ -9,6 +9,7 @@ from fulcrum.model_catalog import Provider
 from fulcrum.model_catalog.catalog import PerformanceValue
 from fulcrum.prompt_analysis import Capability, ComplexityLevel
 
+from .learning import ExplorationTrace, QualityBelief
 from .rules import RuleTrace
 
 
@@ -75,6 +76,7 @@ class Score:
     p95_latency_ms: PerformanceValue
     expected_quality: PerformanceValue
     preference_boost: float = 0.0
+    quality_belief: QualityBelief | None = None
 
 
 @dataclass(frozen=True)
@@ -110,3 +112,4 @@ class RoutingDecision:
     min_quality: float | None
     effective_max_cost_usd: Decimal | None = None
     rule_trace: tuple[RuleTrace, ...] = ()
+    exploration: ExplorationTrace | None = None

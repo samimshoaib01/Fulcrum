@@ -268,8 +268,18 @@ After three consecutive transient failures, a provider's circuit opens for 30 se
 | `FULCRUM_PROVIDER_CIRCUIT_FAILURE_THRESHOLD` | 3 |
 | `FULCRUM_PROVIDER_CIRCUIT_COOLDOWN_SECONDS` | 30 s |
 
+### Adaptive routing and feedback
+
+Set `FULCRUM_ROUTING_EXPLORATION_RATE` between `0` and `1`. The default is `0.05`, so 5% of generation requests with eligible near ties use Thompson sampling. Set it to `0` to turn off random sampling while continuing to learn from feedback. Previews always use the deterministic score.
+
+Fulcrum starts with each model's configured or benchmark quality estimate. Feedback updates that estimate for the specific model version, task type, and complexity level. Sampling uses the same cost, latency, and quality weights as the regular score. It is limited to candidates within 0.05 of the top weighted score that meet the quality floor across the plausible complexity levels. Budget, capabilities, forced model rules, and execution limits still apply. The decision records the baseline, eligible contenders, and any samples that affected the order.
+
+Generation returns a `request_id`. Use `GET /routing/requests/{id}` to see the routing decision, execution attempts, served model, and latest feedback. History omits the raw prompt and answer. If finalization fails after the provider runs, the response still includes the execution outcome and reports `history_saved: false`.
+
+Use `PUT /routing/requests/{id}/feedback` with `{"rating":"positive"}` or `{"rating":"negative"}`. Send `{"rating":null}` to clear the rating. Editing replaces the old vote in the same transaction that updates learning state, and a repeated submission counts once. If a fallback answered, its model gets the feedback. The current UUID-based API is for local development. A shared deployment needs authentication and ownership checks for history and feedback.
+
 ## Database configuration
 
 The default URL is `sqlite:///./fulcrum.db`. SQLite creates the file in `backend/` when the health endpoint first connects, provided you start the server there. To change the URL, copy `backend/.env.example` to `backend/.env` and edit `FULCRUM_DATABASE_URL`, or set it in your shell. Shell settings take precedence.
 
-To use PostgreSQL later, provision a database, install the optional driver with `python -m pip install -e '.[dev,postgres]'` from `backend/`, and set the URL to the form `postgresql+psycopg://user:password@host:5432/dbname`. The current SQLAlchemy setup only checks the connection. ORM models and migrations can be added once there is data to store. [SQLAlchemy connection URL documentation](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls)
+To use PostgreSQL later, provision a database, install the optional driver with `python -m pip install -e '.[dev,postgres]'` from `backend/`, and set the URL to the form `postgresql+psycopg://user:password@host:5432/dbname`. The backend creates the rule, history, and learning tables on first use. [SQLAlchemy connection URL documentation](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls)
