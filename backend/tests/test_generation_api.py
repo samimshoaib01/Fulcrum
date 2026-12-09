@@ -77,7 +77,7 @@ def test_generation_errors_use_the_same_response_shape(settings, monkeypatch, ki
     class FaultyMock:
         capabilities = frozenset()
 
-        def generate(self, _):
+        async def generate(self, _):
             raise ProviderError(kind, upstream_status=401 if kind == ErrorKind.AUTHENTICATION else None)
 
     monkeypatch.setattr("fulcrum.main.make_providers", lambda *_: {Provider.MOCK: FaultyMock()})
@@ -158,3 +158,36 @@ estimated_p95_latency_ms = 800
     assert body["execution"]["status"] == "no_eligible_models"
     assert body["execution"]["attempts"] == []
     assert body["routing"]["decision"]["candidates"][0]["reasons"][0]["code"] == "provider_unavailable"
+
+
+def test_provider_health_endpoint_tracks_failures_and_open_circuit(settings, monkeypatch):
+    class OfflineMock:
+        capabilities = frozenset()
+        calls = 0
+
+        async def generate(self, _):
+            self.calls += 1
+            raise ProviderError(ErrorKind.UNAVAILABLE)
+
+    adapter = OfflineMock()
+    monkeypatch.setattr("fulcrum.main.make_providers", lambda *_: {Provider.MOCK: adapter})
+    configured = settings.model_copy(update={
+        "generation_max_retries": 0,
+        "provider_circuit_failure_threshold": 1,
+    })
+    with TestClient(create_app(configured)) as client:
+        before = client.get("/routing/provider-health").json()
+        assert before[0]["circuit"] == "closed"
+        response = client.post("/routing/generate", json={"prompt": "What is the capital of France?"})
+        assert response.status_code == 502
+        health = client.get("/routing/provider-health").json()
+        unavailable = client.post("/routing/generate", json={"prompt": "What is the capital of France?"})
+
+    assert unavailable.status_code == 503
+    assert unavailable.json()["execution"]["error"]["kind"] == "circuit_open"
+    assert health[0]["circuit"] == "open"
+    assert health[0]["consecutive_failures"] == 1
+    assert health[0]["failed_attempts"] == 1
+    assert health[0]["retry_after_seconds"] > 0
+    assert health[0]["last_error"] == "unavailable"
+    assert adapter.calls == 1

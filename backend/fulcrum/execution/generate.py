@@ -1,10 +1,14 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from random import uniform
 from time import monotonic
 from typing import Literal
 
+import anyio
+
 from fulcrum.model_catalog import ModelCatalog, ModelSpec, Provider
+from fulcrum.prompt_analysis import Capability
 from fulcrum.providers.types import (
     ErrorKind,
     GenerationError,
@@ -17,6 +21,8 @@ from fulcrum.providers.types import (
 )
 from fulcrum.routing import RoutingDecision
 
+from .health import PROVIDER_FAILURES, ProviderCircuitBreaker, ProviderHealth
+
 
 @dataclass(frozen=True)
 class GenerationAttempt:
@@ -28,6 +34,8 @@ class GenerationAttempt:
     estimated_cost_usd: Decimal | None = None
     provider_request_id: str | None = None
     error: GenerationError | None = None
+    attempt_number: int = 1
+    backoff_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -53,6 +61,23 @@ def _total_cost(attempts: list[GenerationAttempt]) -> Decimal | None:
     return sum((amount for amount in amounts if amount is not None), Decimal(0))
 
 
+@dataclass(frozen=True)
+class RetryPolicy:
+    max_retries: int = 1
+    initial_backoff_seconds: float = 0.25
+    max_backoff_seconds: float = 2.0
+
+    def delay(self, attempt_number: int, error: GenerationError) -> float:
+        cap = min(self.max_backoff_seconds, self.initial_backoff_seconds * 2 ** (attempt_number - 1))
+        return max(uniform(cap / 2, cap), error.retry_after_seconds or 0)
+
+
+def _failed(attempts: list[GenerationAttempt], error: GenerationError | None) -> ExecutionResult:
+    return ExecutionResult(
+        "failed", attempts=tuple(attempts), error=error, estimated_total_cost_usd=_total_cost(attempts),
+    )
+
+
 class ModelExecutor:
     def __init__(
         self,
@@ -61,13 +86,22 @@ class ModelExecutor:
         *,
         timeout_seconds: float,
         attempt_timeout_seconds: float,
+        retry_policy: RetryPolicy | None = None,
+        circuit_breaker: ProviderCircuitBreaker | None = None,
     ) -> None:
         self._catalog = catalog
         self._providers = dict(providers)
         self._timeout = timeout_seconds
         self._attempt_timeout = attempt_timeout_seconds
+        self._retry = retry_policy if retry_policy is not None else RetryPolicy()
+        self._circuits = (
+            circuit_breaker if circuit_breaker is not None else ProviderCircuitBreaker(self._providers.keys())
+        )
 
-    def generate(self, decision: RoutingDecision, messages: tuple[Message, ...]) -> ExecutionResult:
+    def provider_health(self) -> tuple[ProviderHealth, ...]:
+        return self._circuits.snapshot()
+
+    async def generate(self, decision: RoutingDecision, messages: tuple[Message, ...]) -> ExecutionResult:
         if decision.status != "selected":
             return ExecutionResult(status=decision.status)
         assert decision.selected_model_id is not None
@@ -77,60 +111,130 @@ class ModelExecutor:
         required = frozenset(decision.required_capabilities)
         estimates = {candidate.model_id: candidate.reserved_cost_usd for candidate in decision.candidates}
         attempts: list[GenerationAttempt] = []
+        failed_providers: set[Provider] = set()
         failure = None
 
         for model_id in (decision.selected_model_id, *decision.fallback_model_ids):
             model = self._catalog.get(model_id)
             reserved = estimates[model_id]
-            if remaining_budget is not None and reserved > remaining_budget:
-                failure = ProviderError(ErrorKind.BUDGET_EXHAUSTED).details
-                attempts.append(GenerationAttempt(model_id, model.provider, "skipped", 0, error=failure))
-                continue
-
-            started = monotonic()
-            seconds_left = deadline - started
-            if seconds_left <= 0:
-                failure = ProviderError(ErrorKind.TIMEOUT).details
-                break
-
             provider = self._providers.get(model.provider)
-            if provider is None:
-                failure = ProviderError(ErrorKind.MODEL_UNAVAILABLE).details
-                attempts.append(GenerationAttempt(model_id, model.provider, "skipped", 0, error=failure))
+            skip = self._skip_reason(model, provider, required, failed_providers, remaining_budget, reserved)
+            if skip is not None:
+                attempts.append(GenerationAttempt(model_id, model.provider, "skipped", 0, error=skip))
+                if failure is None or skip.kind == ErrorKind.BUDGET_EXHAUSTED:
+                    failure = skip
                 continue
-            if not required <= provider.capabilities:
-                failure = ProviderError(ErrorKind.UNSUPPORTED_CAPABILITY).details
-                attempts.append(GenerationAttempt(model_id, model.provider, "skipped", 0, error=failure))
-                continue
+            assert provider is not None
 
-            try:
-                result = provider.generate(GenerationRequest(
+            backoff = 0.0
+            for number in range(1, self._retry.max_retries + 2):
+                seconds_left = deadline - monotonic()
+                if seconds_left <= 0:
+                    return _failed(attempts, ProviderError(ErrorKind.TIMEOUT).details)
+
+                request = GenerationRequest(
                     model.provider_model, messages, decision.max_output_tokens,
                     min(seconds_left, self._attempt_timeout),
-                ))
-            except ProviderError as error:
-                failure = error.details
-                cost = _estimated_cost(model, error.usage)
-                attempts.append(GenerationAttempt(
-                    model_id, model.provider, "failed", round((monotonic() - started) * 1000),
-                    error.usage, cost, error.provider_request_id, failure,
-                ))
+                )
+                attempted, result = await self._attempt(model_id, model, provider, request, number, backoff)
+                attempts.append(attempted)
+                if result is not None:
+                    return ExecutionResult(
+                        "completed", model_id, result, tuple(attempts),
+                        estimated_total_cost_usd=_total_cost(attempts),
+                    )
+
+                failure = attempted.error
+                assert failure is not None
+                if attempted.status == "skipped":
+                    break
                 if remaining_budget is not None:
-                    # A timed-out or otherwise failed call may still be billed.
+                    cost = attempted.estimated_cost_usd
+                    # A failed attempt may still have been billed.
                     remaining_budget -= max(reserved, cost if cost is not None else reserved)
                 if not failure.retryable:
+                    return _failed(attempts, failure)
+                if failure.kind not in PROVIDER_FAILURES:
                     break
-                continue
 
-            attempts.append(GenerationAttempt(
-                model_id, model.provider, "completed", round((monotonic() - started) * 1000),
-                result.usage, _estimated_cost(model, result.usage), result.provider_request_id,
-            ))
-            return ExecutionResult(
-                "completed", model_id, result, tuple(attempts),
-                estimated_total_cost_usd=_total_cost(attempts),
-            )
+                if (
+                    number > self._retry.max_retries
+                    or (remaining_budget is not None and reserved > remaining_budget)
+                    or self._circuits.health(model.provider).circuit == "open"
+                ):
+                    failed_providers.add(model.provider)
+                    break
 
-        return ExecutionResult(
-            "failed", attempts=tuple(attempts), error=failure, estimated_total_cost_usd=_total_cost(attempts),
-        )
+                backoff = self._retry.delay(number, failure)
+                seconds_left = deadline - monotonic()
+                if backoff >= seconds_left:
+                    failed_providers.add(model.provider)
+                    break
+                if backoff:
+                    with anyio.move_on_after(seconds_left) as budget:
+                        await anyio.sleep(backoff)
+                    if budget.cancel_called:
+                        return _failed(attempts, ProviderError(ErrorKind.TIMEOUT).details)
+
+        return _failed(attempts, failure)
+
+    @staticmethod
+    def _skip_reason(
+        model: ModelSpec,
+        provider: LLMProvider | None,
+        required: frozenset[Capability],
+        failed_providers: set[Provider],
+        remaining_budget: Decimal | None,
+        reserved: Decimal,
+    ) -> GenerationError | None:
+        if remaining_budget is not None and reserved > remaining_budget:
+            return ProviderError(ErrorKind.BUDGET_EXHAUSTED).details
+        if model.provider in failed_providers:
+            return ProviderError(ErrorKind.PROVIDER_FAILED_IN_REQUEST).details
+        if provider is None:
+            return ProviderError(ErrorKind.MODEL_UNAVAILABLE).details
+        if not required <= provider.capabilities:
+            return ProviderError(ErrorKind.UNSUPPORTED_CAPABILITY).details
+        return None
+
+    async def _attempt(
+        self,
+        model_id: str,
+        model: ModelSpec,
+        provider: LLMProvider,
+        request: GenerationRequest,
+        number: int,
+        backoff: float,
+    ) -> tuple[GenerationAttempt, GenerationResult | None]:
+        permit, retry_after = self._circuits.acquire(model.provider)
+        if permit is None:
+            failure = ProviderError(ErrorKind.CIRCUIT_OPEN, retry_after_seconds=retry_after).details
+            return GenerationAttempt(
+                model_id, model.provider, "skipped", 0,
+                error=failure, attempt_number=number, backoff_seconds=backoff,
+            ), None
+
+        started = monotonic()
+        try:
+            try:
+                with anyio.fail_after(request.timeout_seconds):
+                    result = await provider.generate(request)
+            except TimeoutError as error:
+                raise ProviderError(ErrorKind.TIMEOUT) from error
+        except ProviderError as error:
+            self._circuits.complete(permit, error.details)
+            return GenerationAttempt(
+                model_id, model.provider, "failed", round((monotonic() - started) * 1000),
+                error.usage, _estimated_cost(model, error.usage), error.provider_request_id,
+                error.details, number, backoff,
+            ), None
+        except BaseException:
+            self._circuits.abandon(permit)
+            raise
+
+        self._circuits.complete(permit, None)
+        return GenerationAttempt(
+            model_id, model.provider, "completed", round((monotonic() - started) * 1000),
+            result.usage, _estimated_cost(model, result.usage), result.provider_request_id,
+            attempt_number=number, backoff_seconds=backoff,
+        ), result

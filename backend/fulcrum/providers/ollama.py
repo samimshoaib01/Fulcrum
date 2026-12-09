@@ -60,12 +60,12 @@ class OllamaChatClient:
 
 
 class OllamaProvider(HttpProvider):
-    def __init__(self, client: httpx2.Client, *, endpoint: str, api_key: str | None = None) -> None:
+    def __init__(self, client: httpx2.AsyncClient, *, endpoint: str, api_key: str | None = None) -> None:
         super().__init__(client, {"Authorization": f"Bearer {api_key}"} if api_key else {})
         self._url = _chat_url(endpoint)
 
-    def generate(self, request: GenerationRequest) -> GenerationResult:
-        body, request_id = self._post(self._url, {
+    async def generate(self, request: GenerationRequest) -> GenerationResult:
+        body, request_id = await self._post(self._url, {
             "model": request.model,
             "messages": chat_messages(request),
             "stream": False,

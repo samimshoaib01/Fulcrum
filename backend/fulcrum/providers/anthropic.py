@@ -5,13 +5,13 @@ from .types import GenerationRequest, GenerationResult
 
 
 class AnthropicProvider(HttpProvider):
-    def __init__(self, client: httpx2.Client, api_key: str) -> None:
+    def __init__(self, client: httpx2.AsyncClient, api_key: str) -> None:
         super().__init__(client, {
             "Authorization": f"Bearer {api_key}",
             "anthropic-version": "2026-10-21",
         })
 
-    def generate(self, request: GenerationRequest) -> GenerationResult:
+    async def generate(self, request: GenerationRequest) -> GenerationResult:
         messages = chat_messages(request)
         system = [
             {"type": "text", "text": message["content"]}
@@ -25,7 +25,7 @@ class AnthropicProvider(HttpProvider):
         }
         if system:
             payload["system"] = system
-        body, request_id = self._post("https://api.anthropic.com/v1/messages", payload, request.timeout_seconds)
+        body, request_id = await self._post("https://api.anthropic.com/v1/messages", payload, request.timeout_seconds)
 
         raw = as_object(body.get("usage"))
         uncached = count(raw.get("input_tokens"))

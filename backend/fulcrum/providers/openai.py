@@ -5,11 +5,11 @@ from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError
 
 
 class OpenAIProvider(HttpProvider):
-    def __init__(self, client: httpx2.Client, api_key: str) -> None:
+    def __init__(self, client: httpx2.AsyncClient, api_key: str) -> None:
         super().__init__(client, {"Authorization": f"Bearer {api_key}"})
 
-    def generate(self, request: GenerationRequest) -> GenerationResult:
-        body, request_id = self._post("https://api.openai.com/v1/responses", {
+    async def generate(self, request: GenerationRequest) -> GenerationResult:
+        body, request_id = await self._post("https://api.openai.com/v1/responses", {
             "model": request.model,
             "input": chat_messages(request),
             "max_output_tokens": request.max_output_tokens,
@@ -53,7 +53,7 @@ class ChatCompletionsProvider(HttpProvider):
 
     def __init__(
         self,
-        client: httpx2.Client,
+        client: httpx2.AsyncClient,
         *,
         api_key: str,
         base_url: str,
@@ -63,8 +63,8 @@ class ChatCompletionsProvider(HttpProvider):
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._output_limit_field = output_limit_field
 
-    def generate(self, request: GenerationRequest) -> GenerationResult:
-        body, request_id = self._post(self._url, {
+    async def generate(self, request: GenerationRequest) -> GenerationResult:
+        body, request_id = await self._post(self._url, {
             "model": request.model,
             "messages": chat_messages(request),
             self._output_limit_field: request.max_output_tokens,

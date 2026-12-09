@@ -1,4 +1,6 @@
 import json
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 
 import httpx2
 import pytest
@@ -7,6 +9,14 @@ from fulcrum.config import Settings
 from fulcrum.model_catalog import Provider
 from fulcrum.providers.registry import make_providers
 from fulcrum.providers.types import ErrorKind, GenerationRequest, Message, ProviderError, TokenUsage
+
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
 
 
 _REQUEST = GenerationRequest(
@@ -78,7 +88,7 @@ def _settings(*providers):
     (Provider.TOGETHER, "https://api.together.ai/v1/chat/completions", _CHAT, TokenUsage(15, 4, 19, 2, None, 1)),
     (Provider.OLLAMA, "http://127.0.0.1:11434/api/chat", _OLLAMA, TokenUsage(12, 4, 16, 2)),
 ])
-def test_provider_wire_format_and_normalized_usage(provider, url, payload, usage):
+async def test_provider_wire_format_and_normalized_usage(provider, url, payload, usage):
     def handle(request):
         assert str(request.url) == url
         assert request.extensions["timeout"]["read"] == 2.5
@@ -113,8 +123,8 @@ def test_provider_wire_format_and_normalized_usage(provider, url, payload, usage
 
         return httpx2.Response(200, json=payload, headers={"x-request-id": "request-42"})
 
-    with httpx2.Client(transport=httpx2.MockTransport(handle)) as client:
-        result = make_providers(_settings(provider), client)[provider].generate(_REQUEST)
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        result = await make_providers(_settings(provider), client)[provider].generate(_REQUEST)
 
     assert result.text == "An answer."
     assert result.usage == usage
@@ -122,14 +132,14 @@ def test_provider_wire_format_and_normalized_usage(provider, url, payload, usage
     assert result.provider_request_id == "request-42"
 
 
-def test_registry_uses_explicit_availability_and_configured_keys(monkeypatch):
+async def test_registry_uses_explicit_availability_and_configured_keys(monkeypatch):
     for provider in Provider:
         monkeypatch.delenv(f"FULCRUM_{provider.value.upper()}_API_KEY", raising=False)
     monkeypatch.setenv("FULCRUM_GROQ_API_KEY", "example-groq")
     monkeypatch.setenv("FULCRUM_OPENAI_API_KEY", "example-openai")
     monkeypatch.setenv("FULCRUM_ROUTING_AVAILABLE_PROVIDERS", '["mock","ollama","groq","anthropic"]')
 
-    with httpx2.Client() as client:
+    async with httpx2.AsyncClient() as client:
         assert set(make_providers(Settings(_env_file=None), client)) == {Provider.MOCK, Provider.OLLAMA, Provider.GROQ}
         assert set(make_providers(_settings(*Provider), client)) == set(Provider)
 
@@ -144,15 +154,15 @@ def test_registry_uses_explicit_availability_and_configured_keys(monkeypatch):
     (500, ErrorKind.UNAVAILABLE, True),
     (504, ErrorKind.TIMEOUT, True),
 ])
-def test_http_errors_have_stable_kinds_and_hide_upstream_details(status, kind, retryable):
+async def test_http_errors_have_stable_kinds_and_hide_upstream_details(status, kind, retryable):
     def fail(_):
         return httpx2.Response(status, json={"error": "private upstream response"},
                                headers={"request-id": "upstream-42"})
 
-    with httpx2.Client(transport=httpx2.MockTransport(fail)) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(fail)) as client:
         adapter = make_providers(_settings(Provider.ANTHROPIC), client)[Provider.ANTHROPIC]
         with pytest.raises(ProviderError) as caught:
-            adapter.generate(_REQUEST)
+            await adapter.generate(_REQUEST)
 
     error = caught.value
     assert error.details.kind == kind
@@ -167,13 +177,13 @@ def test_http_errors_have_stable_kinds_and_hide_upstream_details(status, kind, r
     (httpx2.ReadTimeout, ErrorKind.TIMEOUT),
     (httpx2.ConnectError, ErrorKind.UNAVAILABLE),
 ])
-def test_transport_errors_map_to_shared_errors(exception, kind):
+async def test_transport_errors_map_to_shared_errors(exception, kind):
     def fail(request):
         raise exception("internal details", request=request)
 
-    with httpx2.Client(transport=httpx2.MockTransport(fail)) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(fail)) as client:
         with pytest.raises(ProviderError) as caught:
-            make_providers(_settings(Provider.OLLAMA), client)[Provider.OLLAMA].generate(_REQUEST)
+            await make_providers(_settings(Provider.OLLAMA), client)[Provider.OLLAMA].generate(_REQUEST)
 
     assert caught.value.details.kind == kind
     assert caught.value.details.retryable
@@ -187,31 +197,53 @@ def test_transport_errors_map_to_shared_errors(exception, kind):
       "usage": {"prompt_tokens": 0, "completion_tokens": 0, "prompt_cache_hit_tokens": 0}},
      "unknown", TokenUsage(0, 0, 0, 0)),
 ])
-def test_missing_usage_stays_unknown_and_reported_zero_is_valid(body, finish, usage):
-    with httpx2.Client(transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=body))) as client:
-        result = make_providers(_settings(Provider.DEEPSEEK), client)[Provider.DEEPSEEK].generate(_REQUEST)
+async def test_missing_usage_stays_unknown_and_reported_zero_is_valid(body, finish, usage):
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=body))) as client:
+        result = await make_providers(_settings(Provider.DEEPSEEK), client)[Provider.DEEPSEEK].generate(_REQUEST)
 
     assert result.finish_reason == finish
     assert result.usage == usage
 
 
 @pytest.mark.parametrize("body", [None, ["unexpected"], {"choices": []}])
-def test_unusable_success_responses_return_normalized_errors(body):
+async def test_unusable_success_responses_return_normalized_errors(body):
     def handle(_):
         return httpx2.Response(200, text="not JSON") if body is None else httpx2.Response(200, json=body)
 
-    with httpx2.Client(transport=httpx2.MockTransport(handle)) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
         with pytest.raises(ProviderError) as caught:
-            make_providers(_settings(Provider.GROQ), client)[Provider.GROQ].generate(_REQUEST)
+            await make_providers(_settings(Provider.GROQ), client)[Provider.GROQ].generate(_REQUEST)
     assert caught.value.details.kind == ErrorKind.INVALID_RESPONSE
 
 
-def test_content_filter_preserves_usage_and_stops_fallback():
+async def test_content_filter_preserves_usage_and_stops_fallback():
     body = {"promptFeedback": {"blockReason": "SAFETY"}, "usageMetadata": {"promptTokenCount": 6}}
-    with httpx2.Client(transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=body))) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=body))) as client:
         with pytest.raises(ProviderError) as caught:
-            make_providers(_settings(Provider.GEMINI), client)[Provider.GEMINI].generate(_REQUEST)
+            await make_providers(_settings(Provider.GEMINI), client)[Provider.GEMINI].generate(_REQUEST)
 
     assert caught.value.details.kind == ErrorKind.CONTENT_FILTERED
     assert not caught.value.details.retryable
     assert caught.value.usage == TokenUsage(6, None, None)
+
+
+@pytest.mark.parametrize("header", [
+    "5",
+    format_datetime(datetime.now(timezone.utc) + timedelta(seconds=120), usegmt=True),
+    "not a date",
+])
+async def test_retry_after_metadata_is_normalized(header):
+    def handle(_):
+        return httpx2.Response(429, headers={"retry-after": header})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+        with pytest.raises(ProviderError) as caught:
+            await make_providers(_settings(Provider.GROQ), client)[Provider.GROQ].generate(_REQUEST)
+
+    delay = caught.value.details.retry_after_seconds
+    if header == "5":
+        assert delay == 5
+    elif header == "not a date":
+        assert delay is None
+    else:
+        assert 0 < delay <= 120

@@ -53,6 +53,8 @@ class ErrorKind(StrEnum):
     INVALID_RESPONSE = "invalid_response"
     CONTENT_FILTERED = "content_filtered"
     BUDGET_EXHAUSTED = "budget_exhausted"
+    CIRCUIT_OPEN = "circuit_open"
+    PROVIDER_FAILED_IN_REQUEST = "provider_failed_in_request"
 
 
 _ERROR_MESSAGES = {
@@ -66,11 +68,14 @@ _ERROR_MESSAGES = {
     ErrorKind.INVALID_RESPONSE: "The provider did not return a usable text response.",
     ErrorKind.CONTENT_FILTERED: "The provider declined to return content.",
     ErrorKind.BUDGET_EXHAUSTED: "The next attempt exceeds the remaining estimated cost cap.",
+    ErrorKind.CIRCUIT_OPEN: "The provider circuit is open or a recovery probe is already running.",
+    ErrorKind.PROVIDER_FAILED_IN_REQUEST: "A previous attempt in this request already exhausted retries with this provider.",
 }
 
 _RETRYABLE = {
     ErrorKind.TIMEOUT, ErrorKind.RATE_LIMITED, ErrorKind.UNAVAILABLE,
     ErrorKind.MODEL_UNAVAILABLE, ErrorKind.INVALID_RESPONSE,
+    ErrorKind.CIRCUIT_OPEN, ErrorKind.PROVIDER_FAILED_IN_REQUEST,
 }
 
 
@@ -80,6 +85,7 @@ class GenerationError:
     message: str
     retryable: bool
     upstream_status: int | None = None
+    retry_after_seconds: float | None = None
 
 
 class ProviderError(Exception):
@@ -92,8 +98,11 @@ class ProviderError(Exception):
         upstream_status: int | None = None,
         usage: TokenUsage | None = None,
         provider_request_id: str | None = None,
+        retry_after_seconds: float | None = None,
     ) -> None:
-        self.details = GenerationError(kind, _ERROR_MESSAGES[kind], kind in _RETRYABLE, upstream_status)
+        self.details = GenerationError(
+            kind, _ERROR_MESSAGES[kind], kind in _RETRYABLE, upstream_status, retry_after_seconds,
+        )
         self.usage = usage
         self.provider_request_id = provider_request_id
         super().__init__(self.details.message)
@@ -102,5 +111,5 @@ class ProviderError(Exception):
 class LLMProvider(Protocol):
     capabilities: frozenset[Capability]
 
-    def generate(self, request: GenerationRequest) -> GenerationResult:
+    async def generate(self, request: GenerationRequest) -> GenerationResult:
         ...

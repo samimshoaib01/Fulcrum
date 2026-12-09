@@ -2,10 +2,11 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
-from fulcrum.execution import ExecutionResult, ModelExecutor
+from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
 from fulcrum.prompt_analysis import AttachmentKind, PromptAnalysis, PromptAnalyzer
 from fulcrum.providers.types import ErrorKind, Message, estimate_text_tokens
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
@@ -121,14 +122,23 @@ def preview(body: RoutingPreviewRequest, request: Request) -> RoutingPreview:
     return _plan(body, request, request.app.state.model_router)
 
 
+@api.get("/provider-health")
+def provider_health(request: Request) -> tuple[ProviderHealth, ...]:
+    executor: ModelExecutor = request.app.state.model_executor
+    return executor.provider_health()
+
+
 @api.post("/generate", responses={
     502: {"model": GenerationResponse, "description": "Generation failed"},
+    503: {"model": GenerationResponse, "description": "Provider circuit is temporarily open"},
     504: {"model": GenerationResponse, "description": "Generation timed out"},
 })
-def generate(body: RoutingPreviewRequest, request: Request, response: Response) -> GenerationResponse:
-    plan = _plan(body, request, request.app.state.generation_router)
+async def generate(body: RoutingPreviewRequest, request: Request, response: Response) -> GenerationResponse:
+    plan = await run_in_threadpool(_plan, body, request, request.app.state.generation_router)
     executor: ModelExecutor = request.app.state.model_executor
-    execution = executor.generate(plan.decision, (Message("user", body.prompt),))
+    execution = await executor.generate(plan.decision, (Message("user", body.prompt),))
     if execution.status == "failed":
-        response.status_code = 504 if execution.error and execution.error.kind == ErrorKind.TIMEOUT else 502
+        status_by_error = {ErrorKind.CIRCUIT_OPEN: 503, ErrorKind.TIMEOUT: 504}
+        kind = execution.error.kind if execution.error is not None else None
+        response.status_code = status_by_error.get(kind, 502)
     return GenerationResponse(routing=plan, execution=execution)

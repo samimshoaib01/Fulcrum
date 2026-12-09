@@ -1,4 +1,7 @@
 from dataclasses import asdict
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from math import isfinite
 from typing import Any
 
 import httpx2
@@ -82,18 +85,34 @@ def _status_error(status: int) -> ErrorKind:
     return ErrorKind.INVALID_REQUEST
 
 
+def _retry_after(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            seconds = (date - datetime.now(timezone.utc)).total_seconds()
+        except (ValueError, TypeError, OverflowError):
+            return None
+    return max(0, seconds) if isfinite(seconds) else None
+
+
 class HttpProvider:
     capabilities: frozenset[Capability] = frozenset()
 
-    def __init__(self, client: httpx2.Client, headers: dict[str, str]) -> None:
+    def __init__(self, client: httpx2.AsyncClient, headers: dict[str, str]) -> None:
         self._client = client
         self._headers = headers
 
-    def _post(
+    async def _post(
         self, url: str, payload: dict[str, Any], timeout: float
     ) -> tuple[dict[str, Any], str | None]:
         try:
-            response = self._client.post(
+            response = await self._client.post(
                 url, json=payload, headers=self._headers, timeout=timeout, follow_redirects=False,
             )
         except httpx2.TimeoutException as error:
@@ -107,6 +126,7 @@ class HttpProvider:
                 _status_error(response.status_code),
                 upstream_status=response.status_code,
                 provider_request_id=request_id,
+                retry_after_seconds=_retry_after(response.headers.get("retry-after")),
             )
         try:
             body = response.json()

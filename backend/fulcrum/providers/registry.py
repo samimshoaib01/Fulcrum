@@ -11,7 +11,7 @@ from .openai import ChatCompletionsProvider, OpenAIProvider
 from .types import LLMProvider
 
 
-def make_providers(settings: Settings, client: httpx2.Client) -> dict[Provider, LLMProvider]:
+def make_providers(settings: Settings, client: httpx2.AsyncClient) -> dict[Provider, LLMProvider]:
     """Build configured adapters without making any provider requests."""
     ollama_key = settings.ollama_api_key.get_secret_value() if settings.ollama_api_key else None
     providers: dict[Provider, LLMProvider] = {

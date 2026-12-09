@@ -231,7 +231,7 @@ curl -X POST http://127.0.0.1:8000/routing/generate \
   -d '{"prompt":"What is the capital of France?","preference":"balanced","max_output_tokens":64}'
 ```
 
-The executor falls back after a timeout, rate limit, unavailable model, or unusable response when the routing plan supplies another eligible model and enough budget and time remain. It keeps a cost reserve for failed calls that may have been billed. Credential errors, invalid requests, and content refusals end execution. A forced route has a single candidate. Generation failures return the same response shape with HTTP 502, or HTTP 504 for a timeout.
+The executor retries transient provider failures and moves to an eligible fallback when retries are exhausted or do not fit. It keeps a cost reserve for each failed call that may have been billed. Credential errors, invalid requests, and content refusals end execution. A forced route can retry the same model within the policy. Generation failures return the same response shape with HTTP 502, HTTP 503 for an open circuit, or HTTP 504 for a timeout.
 
 Usage uses the same input, output, and total token fields across adapters. Cache and reasoning counts are included when reported. Missing values are `null`. Mock usage is simulated, and cost is estimated from the catalog rates on attempts that report both input and output usage.
 
@@ -253,6 +253,20 @@ Enable each intended model in the [model catalog](#model-catalog) and include it
 Set credentials in `backend/.env` or the backend process environment. Ollama generation uses the catalog entry's `provider_model`. The `FULCRUM_OLLAMA_MODEL` setting is for the separate classification fallback. Use the same [live test command](#run-the-live-pipeline-tests) to exercise real Ollama generation and verify its reported usage. The hosted provider tests use simulated HTTP responses.
 
 `FULCRUM_GENERATION_TIMEOUT_SECONDS` and `FULCRUM_GENERATION_ATTEMPT_TIMEOUT_SECONDS` default to 30 and 10 seconds. Each provider call uses the smaller of its attempt timeout and the time remaining for generation.
+
+### Retries and provider health
+
+The generation deadline covers calls and backoff. Timeouts, rate limits, and provider outages allow one retry by default. Backoff grows exponentially with jitter and honors a provider's `Retry-After` when the wait fits. After a transient failure exhausts its retry options, subsequent candidates on that provider are skipped for the request. An unavailable model ID or unusable response can advance to the next ranked model without a same-model retry.
+
+After three consecutive transient failures, a provider's circuit opens for 30 seconds by default. During that period the executor skips the provider and can try an eligible fallback. After cooldown, one request can probe it. A successful probe closes the circuit, and another transient failure reopens it. `GET /routing/provider-health` reports the circuit, recent error, attempt counts, and cooldown for each configured adapter. Health is observed from actual calls and is held in memory per backend process.
+
+| Setting | Default |
+| --- | ---: |
+| `FULCRUM_GENERATION_MAX_RETRIES` | 1 retry per model |
+| `FULCRUM_GENERATION_INITIAL_BACKOFF_SECONDS` | 0.25 s |
+| `FULCRUM_GENERATION_MAX_BACKOFF_SECONDS` | 2 s before `Retry-After` |
+| `FULCRUM_PROVIDER_CIRCUIT_FAILURE_THRESHOLD` | 3 |
+| `FULCRUM_PROVIDER_CIRCUIT_COOLDOWN_SECONDS` | 30 s |
 
 ## Database configuration
 

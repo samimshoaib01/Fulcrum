@@ -6,7 +6,7 @@ from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError
 class MockProvider:
     capabilities: frozenset[Capability] = frozenset()
 
-    def generate(self, request: GenerationRequest) -> GenerationResult:
+    async def generate(self, request: GenerationRequest) -> GenerationResult:
         prompt = next((message.content for message in reversed(request.messages) if message.role == "user"), None)
         if prompt is None:
             raise ProviderError(ErrorKind.INVALID_REQUEST)

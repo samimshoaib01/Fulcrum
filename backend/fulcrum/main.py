@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from fulcrum.config import Settings
-from fulcrum.execution import ModelExecutor
+from fulcrum.execution import ModelExecutor, ProviderCircuitBreaker, RetryPolicy
 from fulcrum.model_catalog import Provider, load_model_catalog
 from fulcrum.prompt_analysis import create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
@@ -33,19 +33,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.model_router = ModelRouter(catalog, providers, policy)
             app.state.performance_store = MeasuredPerformanceStore(engine, catalog)
             app.state.routing_rule_store = RoutingRuleStore(engine, catalog)
-            with httpx2.Client() as provider_client, create_prompt_analyzer(active_settings) as analyzer:
-                adapters = make_providers(active_settings, provider_client)
-                app.state.generation_router = ModelRouter(
-                    catalog, adapters.keys(), policy,
-                    provider_capabilities={provider: adapter.capabilities for provider, adapter in adapters.items()},
-                )
-                app.state.model_executor = ModelExecutor(
-                    catalog, adapters,
-                    timeout_seconds=active_settings.generation_timeout_seconds,
-                    attempt_timeout_seconds=active_settings.generation_attempt_timeout_seconds,
-                )
-                app.state.prompt_analyzer = analyzer
-                yield
+            with create_prompt_analyzer(active_settings) as analyzer:
+                async with httpx2.AsyncClient() as provider_client:
+                    adapters = make_providers(active_settings, provider_client)
+                    app.state.generation_router = ModelRouter(
+                        catalog, adapters.keys(), policy,
+                        provider_capabilities={name: adapter.capabilities for name, adapter in adapters.items()},
+                    )
+                    app.state.model_executor = ModelExecutor(
+                        catalog, adapters,
+                        timeout_seconds=active_settings.generation_timeout_seconds,
+                        attempt_timeout_seconds=active_settings.generation_attempt_timeout_seconds,
+                        retry_policy=RetryPolicy(
+                            max_retries=active_settings.generation_max_retries,
+                            initial_backoff_seconds=active_settings.generation_initial_backoff_seconds,
+                            max_backoff_seconds=active_settings.generation_max_backoff_seconds,
+                        ),
+                        circuit_breaker=ProviderCircuitBreaker(
+                            adapters.keys(),
+                            failure_threshold=active_settings.provider_circuit_failure_threshold,
+                            cooldown_seconds=active_settings.provider_circuit_cooldown_seconds,
+                        ),
+                    )
+                    app.state.prompt_analyzer = analyzer
+                    yield
         finally:
             engine.dispose()
 

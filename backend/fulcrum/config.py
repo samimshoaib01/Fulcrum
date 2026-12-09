@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     routing_latency_reference_ms: int = Field(default=1500, gt=0)
     generation_timeout_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
     generation_attempt_timeout_seconds: float = Field(default=10.0, gt=0, allow_inf_nan=False)
+    generation_max_retries: int = Field(default=1, ge=0, le=5)
+    generation_initial_backoff_seconds: float = Field(default=0.25, ge=0, allow_inf_nan=False)
+    generation_max_backoff_seconds: float = Field(default=2.0, ge=0, allow_inf_nan=False)
+    provider_circuit_failure_threshold: int = Field(default=3, gt=0)
+    provider_circuit_cooldown_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
     openai_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None

@@ -7,10 +7,10 @@ from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError
 
 
 class GeminiProvider(HttpProvider):
-    def __init__(self, client: httpx2.Client, api_key: str) -> None:
+    def __init__(self, client: httpx2.AsyncClient, api_key: str) -> None:
         super().__init__(client, {"x-goog-api-key": api_key})
 
-    def generate(self, request: GenerationRequest) -> GenerationResult:
+    async def generate(self, request: GenerationRequest) -> GenerationResult:
         model = quote(request.model.removeprefix("models/"), safe="")
         payload = {
             "contents": [
@@ -23,7 +23,7 @@ class GeminiProvider(HttpProvider):
         system = [{"text": message.content} for message in request.messages if message.role == "system"]
         if system:
             payload["systemInstruction"] = {"parts": system}
-        body, request_id = self._post(
+        body, request_id = await self._post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
             payload, request.timeout_seconds,
         )
