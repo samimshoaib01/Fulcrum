@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fulcrum"
+version = "0.1.0"
+description = "An explainable LLM routing service"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.166,<1",
+    "pydantic-settings>=2.8,<3",
+    "sqlalchemy>=2.0,<2.1",
+    "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+dev = ["httpx2>=2,<3", "pytest>=8,<10"]
+postgres = ["psycopg[binary]>=3.2,<4"]
+
+[tool.setuptools.packages.find]
+include = ["fulcrum*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

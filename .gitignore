@@ -1,0 +1,52 @@
+.DS_Store
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+.envrc
+.npmrc
+.pypirc
+.netrc
+.aws/
+.ssh/
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+/backend/models.toml
+
+# Python environments and generated files
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Databases and model artifacts
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+.model-cache/
+*.onnx
+*.gguf
+*.safetensors
+
+# Frontend dependencies, caches, and test output
+node_modules/
+.vite/
+*.tsbuildinfo
+coverage/
+.coverage
+.coverage.*
+htmlcov/
+*.log
