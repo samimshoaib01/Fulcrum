@@ -8,7 +8,7 @@ Fulcrum is an LLM routing project with a Python and FastAPI backend and a React 
 | --- | --- |
 | `backend/fulcrum/main.py` | FastAPI entry point and health endpoint |
 | `backend/fulcrum/config.py` | Settings loaded from the environment or `backend/.env` |
-| `backend/fulcrum/prompt_analysis/` | Heuristic prompt analysis with an optional MiniLM fallback |
+| `backend/fulcrum/prompt_analysis/` | Heuristic prompt analysis with optional MiniLM and Ollama fallbacks |
 | `backend/fulcrum/providers/` | Adapters for model provider APIs |
 | `backend/fulcrum/execution/` | Model calls, deadlines, and fallback |
 | `backend/fulcrum/storage/` | SQLAlchemy connection setup |
@@ -91,6 +91,58 @@ Run the real-model accuracy and warm CPU latency checks from `backend/`. The def
 ```bash
 FULCRUM_MINILM_TEST_MODEL=.model-cache/minilm python -m pytest -q -s tests/test_minilm_benchmark.py
 ```
+
+### Enable Ollama as the last fallback
+
+Set these variables in `backend/.env` or in your shell. For local development, start Ollama and make the selected model available with `ollama pull llama3.2`. [Ollama chat API](https://docs.ollama.com/api/chat)
+
+```dotenv
+FULCRUM_OLLAMA_ENDPOINT=http://127.0.0.1:11434
+FULCRUM_OLLAMA_MODEL=llama3.2
+FULCRUM_OLLAMA_TIMEOUT_SECONDS=5
+```
+
+`FULCRUM_OLLAMA_ENDPOINT` is the server's base URL. For a separate deployment, set it to your self-hosted Ollama URL, with any proxy prefix before `/api/chat`. Set `FULCRUM_OLLAMA_API_KEY` if your proxy requires a bearer token. A blank model name leaves Ollama disabled. The classifier requires an Ollama server with JSON-schema support. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+
+```python
+from fulcrum.prompt_analysis import create_prompt_analyzer
+
+with create_prompt_analyzer() as analyzer:
+    result = analyzer.analyze("Design a distributed booking service.")
+    print(result.task_type, result.complexity_level, result.reasons)
+```
+
+Reuse the analyzer within the application's lifetime to keep its MiniLM session and HTTP connection pool available. Ollama is called when local analysis leaves the task unresolved and medium or hard complexity is plausible, or when difficulty remains ambiguous and hard is plausible. Requests missing the context needed for classification stay local. For requests that do escalate, Ollama receives the prompt text and attachment types. Fulcrum validates the response and keeps the local result if the confidence is below 0.70, the response is invalid, or the call fails.
+
+### Run the live pipeline tests
+
+Start Ollama with `llama3.2` available and make sure the MiniLM files are present. Run this from `backend/` with the virtual environment active. Use the port your Ollama server listens on.
+
+```bash
+FULCRUM_RUN_LIVE_OLLAMA_TEST=1 \
+FULCRUM_MINILM_TEST_MODEL=.model-cache/minilm \
+FULCRUM_OLLAMA_ENDPOINT=http://127.0.0.1:11435 \
+FULCRUM_OLLAMA_MODEL=llama3.2 \
+FULCRUM_OLLAMA_TIMEOUT_SECONDS=30 \
+python -m pytest -q -s
+```
+
+The live tests check that a factual request stays on the heuristic path, MiniLM resolves a paraphrase locally, and Ollama resolves both an uncertain task and a separate difficulty boundary. The MiniLM accuracy and latency tests run in the same suite.
+
+### Use CPU-only Ollama if Metal is unavailable
+
+On the Apple Silicon workspace host, macOS reported a Metal-capable GPU, but a standalone call to `MTLCreateSystemDefaultDevice()` returned no device from the workspace process. The stock Ollama 0.24.0 runner still registered its Metal backend with `num_gpu=0` and then failed to create a command queue. The local build script disables that backend at compile time and produces a separate CPU-only executable. [Ollama 0.24.0 macOS build flags](https://github.com/ollama/ollama/blob/v0.24.0/ml/backend/ggml/ggml/src/ggml_darwin_arm64.go)
+
+From `backend/`, build the CPU-only executable if it is missing, then start it on port 11435. Building requires Go 1.26 and the Xcode command-line tools.
+
+```bash
+if [ ! -x .model-cache/ollama-cpu/ollama-cpu ]; then
+  bash scripts/build_ollama_cpu_macos.sh
+fi
+OLLAMA_HOST=127.0.0.1:11435 .model-cache/ollama-cpu/ollama-cpu serve
+```
+
+The CPU-only server can use the same cached Ollama models. Run the live tests in a second terminal with `FULCRUM_OLLAMA_ENDPOINT` pointing to port 11435.
 
 ## Database configuration
 

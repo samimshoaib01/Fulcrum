@@ -9,13 +9,14 @@ description = "An explainable LLM routing service"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.166,<1",
+    "httpx2>=2,<3",
     "pydantic-settings>=2.8,<3",
     "sqlalchemy>=2.0,<2.1",
     "uvicorn>=0.34,<1",
 ]
 
 [project.optional-dependencies]
-dev = ["httpx2>=2,<3", "pytest>=8,<10"]
+dev = ["pytest>=8,<10"]
 semantic = ["numpy>=1.26,<3", "onnxruntime>=1.20,<2", "tokenizers>=0.21,<1"]
 postgres = ["psycopg[binary]>=3.2,<4"]
 
