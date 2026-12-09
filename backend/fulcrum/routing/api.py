@@ -9,6 +9,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from fulcrum.billing.api import RequestBudget, require_profile
 from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
 from fulcrum.prompt_analysis import AttachmentKind, PromptAnalysis, PromptAnalyzer
 from fulcrum.providers.types import ErrorKind, Message, estimate_text_tokens
@@ -52,6 +53,11 @@ class GenerationResponse(BaseModel):
     history_saved: bool
     routing: RoutingPreview
     execution: ExecutionResult
+    billing_profile_id: UUID | None = None
+
+
+class GenerationBody(RoutingPreviewRequest):
+    billing_profile_id: UUID | None = None
 
 
 def _get_rules(store: RoutingRuleStore, rule_set_id: UUID) -> SavedRuleSet:
@@ -180,26 +186,36 @@ def update_feedback(request_id: UUID, body: FeedbackUpdate, request: Request) ->
 
 
 @api.post("/generate", responses={
+    429: {"model": GenerationResponse, "description": "Daily or monthly budget would be exceeded"},
     502: {"model": GenerationResponse, "description": "Generation failed"},
     503: {"model": GenerationResponse, "description": "Provider circuit is temporarily open"},
     504: {"model": GenerationResponse, "description": "Generation timed out"},
 })
-async def generate(body: RoutingPreviewRequest, request: Request, response: Response) -> GenerationResponse:
+async def generate(body: GenerationBody, request: Request, response: Response) -> GenerationResponse:
+    billing = request.app.state.billing_store
+    if body.billing_profile_id is not None:
+        await run_in_threadpool(require_profile, billing, body.billing_profile_id)
     plan = await run_in_threadpool(
         _plan, body, request, request.app.state.generation_router, request.app.state.routing_exploration,
     )
     history: RoutingHistoryStore = request.app.state.routing_history_store
+    snapshot = plan.model_dump(mode="json")
+    if body.billing_profile_id is not None:
+        snapshot["billing_profile_id"] = str(body.billing_profile_id)
     try:
         request_id = await run_in_threadpool(
             history.begin, plan.analysis.task_type,
             plan.decision.ranking_level or plan.analysis.complexity_level,
-            plan.model_dump(mode="json"),
+            snapshot,
         )
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Routing history is unavailable. Generation did not start.") from error
 
     executor: ModelExecutor = request.app.state.model_executor
-    execution = await executor.generate(plan.decision, (Message("user", body.prompt),))
+    budget = None
+    if body.billing_profile_id is not None:
+        budget = RequestBudget(billing, body.billing_profile_id, request_id, plan.decision.required_capabilities)
+    execution = await executor.generate(plan.decision, (Message("user", body.prompt),), budget=budget)
     served = next((item for item in plan.decision.candidates if item.model_id == execution.served_model_id), None)
     history_saved = True
     try:
@@ -215,9 +231,13 @@ async def generate(body: RoutingPreviewRequest, request: Request, response: Resp
         history_saved = False
         logger.warning("Could not finalize routing history for request %s", request_id)
     if execution.status == "failed":
-        status_by_error = {ErrorKind.CIRCUIT_OPEN: 503, ErrorKind.TIMEOUT: 504}
+        status_by_error = {
+            ErrorKind.CIRCUIT_OPEN: 503, ErrorKind.TIMEOUT: 504,
+            ErrorKind.PROFILE_BUDGET_EXHAUSTED: 429, ErrorKind.BILLING_UNAVAILABLE: 503,
+        }
         kind = execution.error.kind if execution.error is not None else None
         response.status_code = status_by_error.get(kind, 502)
     return GenerationResponse(
         request_id=request_id, history_saved=history_saved, routing=plan, execution=execution,
+        billing_profile_id=body.billing_profile_id,
     )

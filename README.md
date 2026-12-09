@@ -278,8 +278,29 @@ Generation returns a `request_id`. Use `GET /routing/requests/{id}` to see the r
 
 Use `PUT /routing/requests/{id}/feedback` with `{"rating":"positive"}` or `{"rating":"negative"}`. Send `{"rating":null}` to clear the rating. Editing replaces the old vote in the same transaction that updates learning state, and a repeated submission counts once. If a fallback answered, its model gets the feedback. The current UUID-based API is for local development. A shared deployment needs authentication and ownership checks for history and feedback.
 
+## Track spend, savings, and budgets
+
+Create a profile in the React dashboard or send `POST /billing/profiles` with settings like these. Use `null` for an unlimited budget. Both limits use calendar periods in the profile's IANA time zone, which defaults to UTC.
+
+```json
+{
+  "daily_budget_usd": "2.00",
+  "monthly_budget_usd": "25.00",
+  "timezone": "Asia/Kolkata",
+  "baseline_model_id": "mock:reasoning"
+}
+```
+
+Include the returned ID as `billing_profile_id` in each `POST /routing/generate` request you want to track. Older clients can keep generating without a profile. Use `PUT /billing/profiles/{id}` to edit settings, `GET /billing/models` to list comparison models, and `GET /billing/profiles/{id}/usage` for the daily and monthly totals. Add `?comparison_model_id=mock:fast` to try another baseline against the same recorded requests. It leaves the saved default in place.
+
+Fulcrum reserves the estimated maximum cost before each provider call, including retries and fallbacks. Reservations and spend count against both periods by the attempt's start time. When usage comes back, Fulcrum prices the reported tokens using its catalog and releases any unused reservation. A call with missing usage keeps its estimate pending for the applicable periods. If a budget blocks the remaining attempts, generation returns HTTP 429 with the blocking periods, remaining amounts, and reset times in the skipped attempts. Reservations use estimated input usage and catalog pricing, so a provider's reported usage or invoice can exceed the estimate.
+
+Savings compare the catalog price of the chosen model for the served answer's token counts with the priced spend across every attempt for that request. Historical comparisons use the baseline's current catalog rates. Completed requests with pending costs, missing token counts, or incompatible baselines are excluded. Failed attempts still count toward spend. The report includes the comparison coverage and a breakdown by model and provider.
+
+Billing profiles use local UUIDs in this setup. A shared deployment needs authentication, profile ownership checks, and server-side profile assignment so callers cannot omit or switch profiles to bypass their budget.
+
 ## Database configuration
 
 The default URL is `sqlite:///./fulcrum.db`. SQLite creates the file in `backend/` when the health endpoint first connects, provided you start the server there. To change the URL, copy `backend/.env.example` to `backend/.env` and edit `FULCRUM_DATABASE_URL`, or set it in your shell. Shell settings take precedence.
 
-To use PostgreSQL later, provision a database, install the optional driver with `python -m pip install -e '.[dev,postgres]'` from `backend/`, and set the URL to the form `postgresql+psycopg://user:password@host:5432/dbname`. The backend creates the rule, history, and learning tables on first use. [SQLAlchemy connection URL documentation](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls)
+To use PostgreSQL later, provision a database, install the optional driver with `python -m pip install -e '.[dev,postgres]'` from `backend/`, and set the URL to the form `postgresql+psycopg://user:password@host:5432/dbname`. The backend creates the rule, history, learning, and billing tables on first use. [SQLAlchemy connection URL documentation](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls)

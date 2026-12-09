@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { getHealth, type HealthStatus } from "./health";
+import { BillingDashboard } from "./BillingDashboard";
 import "./styles.css";
 
 function App() {
@@ -26,6 +27,7 @@ function App() {
     <main>
       <h1>Fulcrum</h1>
       <p role="status">{statusText[status]}</p>
+      <BillingDashboard />
     </main>
   );
 }

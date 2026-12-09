@@ -53,6 +53,8 @@ class ErrorKind(StrEnum):
     INVALID_RESPONSE = "invalid_response"
     CONTENT_FILTERED = "content_filtered"
     BUDGET_EXHAUSTED = "budget_exhausted"
+    PROFILE_BUDGET_EXHAUSTED = "profile_budget_exhausted"
+    BILLING_UNAVAILABLE = "billing_unavailable"
     CIRCUIT_OPEN = "circuit_open"
     PROVIDER_FAILED_IN_REQUEST = "provider_failed_in_request"
 
@@ -68,6 +70,8 @@ _ERROR_MESSAGES = {
     ErrorKind.INVALID_RESPONSE: "The provider did not return a usable text response.",
     ErrorKind.CONTENT_FILTERED: "The provider declined to return content.",
     ErrorKind.BUDGET_EXHAUSTED: "The next attempt exceeds the remaining estimated cost cap.",
+    ErrorKind.PROFILE_BUDGET_EXHAUSTED: "The attempt exceeds the remaining daily or monthly budget.",
+    ErrorKind.BILLING_UNAVAILABLE: "Billing could not reserve funds for the attempt.",
     ErrorKind.CIRCUIT_OPEN: "The provider circuit is open or a recovery probe is already running.",
     ErrorKind.PROVIDER_FAILED_IN_REQUEST: "A previous attempt in this request already exhausted retries with this provider.",
 }

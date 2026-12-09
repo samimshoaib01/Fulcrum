@@ -18,9 +18,11 @@ from fulcrum.providers.types import (
     Message,
     ProviderError,
     TokenUsage,
+    estimate_text_tokens,
 )
 from fulcrum.routing import RoutingDecision
 
+from .budget import AttemptBudget, BudgetLimit, BudgetUnavailable
 from .health import PROVIDER_FAILURES, ProviderCircuitBreaker, ProviderHealth
 
 
@@ -36,6 +38,7 @@ class GenerationAttempt:
     error: GenerationError | None = None
     attempt_number: int = 1
     backoff_seconds: float = 0.0
+    budget_limits: tuple[BudgetLimit, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,9 @@ class ModelExecutor:
     def provider_health(self) -> tuple[ProviderHealth, ...]:
         return self._circuits.snapshot()
 
-    async def generate(self, decision: RoutingDecision, messages: tuple[Message, ...]) -> ExecutionResult:
+    async def generate(
+        self, decision: RoutingDecision, messages: tuple[Message, ...], *, budget: AttemptBudget | None = None,
+    ) -> ExecutionResult:
         if decision.status != "selected":
             return ExecutionResult(status=decision.status)
         assert decision.selected_model_id is not None
@@ -110,6 +115,7 @@ class ModelExecutor:
         remaining_budget = decision.effective_max_cost_usd
         required = frozenset(decision.required_capabilities)
         estimates = {candidate.model_id: candidate.reserved_cost_usd for candidate in decision.candidates}
+        billing_inputs = max(decision.input_tokens, sum(estimate_text_tokens(message.content) for message in messages))
         attempts: list[GenerationAttempt] = []
         failed_providers: set[Provider] = set()
         failure = None
@@ -136,7 +142,11 @@ class ModelExecutor:
                     model.provider_model, messages, decision.max_output_tokens,
                     min(seconds_left, self._attempt_timeout),
                 )
-                attempted, result = await self._attempt(model_id, model, provider, request, number, backoff)
+                billing_estimate = model.estimate_token_cost(billing_inputs, request.max_output_tokens) if budget else reserved
+                attempted, result = await self._attempt(
+                    model_id, model, provider, request, number, backoff,
+                    budget=budget, estimate=billing_estimate, deadline=deadline,
+                )
                 attempts.append(attempted)
                 if result is not None:
                     return ExecutionResult(
@@ -146,6 +156,8 @@ class ModelExecutor:
 
                 failure = attempted.error
                 assert failure is not None
+                if failure.kind == ErrorKind.BILLING_UNAVAILABLE:
+                    return _failed(attempts, failure)
                 if attempted.status == "skipped":
                     break
                 if remaining_budget is not None:
@@ -171,9 +183,9 @@ class ModelExecutor:
                     failed_providers.add(model.provider)
                     break
                 if backoff:
-                    with anyio.move_on_after(seconds_left) as budget:
+                    with anyio.move_on_after(seconds_left) as backoff_scope:
                         await anyio.sleep(backoff)
-                    if budget.cancel_called:
+                    if backoff_scope.cancel_called:
                         return _failed(attempts, ProviderError(ErrorKind.TIMEOUT).details)
 
         return _failed(attempts, failure)
@@ -205,6 +217,10 @@ class ModelExecutor:
         request: GenerationRequest,
         number: int,
         backoff: float,
+        *,
+        budget: AttemptBudget | None,
+        estimate: Decimal,
+        deadline: float,
     ) -> tuple[GenerationAttempt, GenerationResult | None]:
         permit, retry_after = self._circuits.acquire(model.provider)
         if permit is None:
@@ -214,18 +230,52 @@ class ModelExecutor:
                 error=failure, attempt_number=number, backoff_seconds=backoff,
             ), None
 
-        started = monotonic()
+        reservation_id = None
         try:
+            if budget is not None:
+                try:
+                    reservation = await budget.reserve(model_id, estimate)
+                except BudgetUnavailable:
+                    self._circuits.abandon(permit)
+                    return GenerationAttempt(
+                        model_id, model.provider, "skipped", 0,
+                        error=ProviderError(ErrorKind.BILLING_UNAVAILABLE).details,
+                        attempt_number=number, backoff_seconds=backoff,
+                    ), None
+                reservation_id = reservation.id
+                if reservation_id is None:
+                    self._circuits.abandon(permit)
+                    return GenerationAttempt(
+                        model_id, model.provider, "skipped", 0,
+                        error=ProviderError(ErrorKind.PROFILE_BUDGET_EXHAUSTED).details,
+                        attempt_number=number, backoff_seconds=backoff, budget_limits=reservation.blocked_by,
+                    ), None
+            started = monotonic()
+            seconds_left = deadline - started
+            if seconds_left <= 0:
+                if budget is not None and reservation_id is not None:
+                    await budget.settle(reservation_id, Decimal(0), None, "skipped")
+                self._circuits.abandon(permit)
+                return GenerationAttempt(
+                    model_id, model.provider, "skipped", 0,
+                    error=ProviderError(ErrorKind.TIMEOUT).details,
+                    attempt_number=number, backoff_seconds=backoff,
+                ), None
             try:
-                with anyio.fail_after(request.timeout_seconds):
+                with anyio.fail_after(min(request.timeout_seconds, seconds_left)):
                     result = await provider.generate(request)
             except TimeoutError as error:
                 raise ProviderError(ErrorKind.TIMEOUT) from error
         except ProviderError as error:
             self._circuits.complete(permit, error.details)
+            elapsed_ms = round((monotonic() - started) * 1000)
+            cost = _estimated_cost(model, error.usage)
+            if budget is not None and reservation_id is not None:
+                amount = Decimal(0) if cost is None and estimate == 0 else cost
+                await budget.settle(reservation_id, amount, error.usage, "failed")
             return GenerationAttempt(
-                model_id, model.provider, "failed", round((monotonic() - started) * 1000),
-                error.usage, _estimated_cost(model, error.usage), error.provider_request_id,
+                model_id, model.provider, "failed", elapsed_ms,
+                error.usage, cost, error.provider_request_id,
                 error.details, number, backoff,
             ), None
         except BaseException:
@@ -233,8 +283,13 @@ class ModelExecutor:
             raise
 
         self._circuits.complete(permit, None)
+        elapsed_ms = round((monotonic() - started) * 1000)
+        cost = _estimated_cost(model, result.usage)
+        if budget is not None and reservation_id is not None:
+            amount = Decimal(0) if cost is None and estimate == 0 else cost
+            await budget.settle(reservation_id, amount, result.usage, "completed")
         return GenerationAttempt(
-            model_id, model.provider, "completed", round((monotonic() - started) * 1000),
-            result.usage, _estimated_cost(model, result.usage), result.provider_request_id,
+            model_id, model.provider, "completed", elapsed_ms,
+            result.usage, cost, result.provider_request_id,
             attempt_number=number, backoff_seconds=backoff,
         ), result

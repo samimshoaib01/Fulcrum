@@ -9,8 +9,8 @@ body {
 }
 
 main {
-  max-width: 42rem;
-  margin: 10vh auto;
+  max-width: 52rem;
+  margin: 6vh auto;
   padding: 0 1.5rem;
 }
 
@@ -23,3 +23,59 @@ p {
   margin: 0;
   color: #365445;
 }
+
+.billing {
+  margin-top: 2rem;
+}
+
+.billing-form, .billing-grid, .billing-toolbar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+  margin-bottom: 1rem;
+  align-items: end;
+}
+
+.billing label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+}
+
+.billing input, .billing select, .billing button {
+  font: inherit;
+  background: white;
+  color: inherit;
+  border: 1px solid #a5b6a9;
+  border-radius: 0.4rem;
+  padding: 0.6rem;
+  min-width: 0;
+}
+
+.billing button {
+  justify-self: start;
+  background: #27513d;
+  color: white;
+  cursor: pointer;
+}
+
+.billing button:disabled { opacity: 0.6; }
+.billing-toolbar { margin-top: 1rem; }
+.profile-picker { margin-bottom: 1rem; }
+.billing .profile-id { max-width: 24rem; }
+.billing [role="alert"] { color: #9b2f21; margin-bottom: 0.75rem; }
+
+.billing-card {
+  align-self: start;
+  background: white;
+  border: 1px solid #c9d7ce;
+  border-radius: 0.6rem;
+  padding: 1rem;
+}
+
+.billing-card h3 { margin-top: 0; }
+.billing-card dl { display: grid; grid-template-columns: 1fr auto; gap: 0.55rem; }
+.billing-card dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.billing-card details { margin-top: 0.8rem; overflow-x: auto; }
+.billing-card table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
+.billing-card th, .billing-card td { text-align: left; padding: 0.35rem; border-bottom: 1px solid #dee7e1; }
