@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from enum import StrEnum
 from math import isfinite
 
@@ -16,7 +17,10 @@ from sqlalchemy import (
 from sqlalchemy.engine import Engine
 
 from fulcrum.model_catalog import MeasuredValue, ModelCatalog, ModelMeasurements
+from fulcrum.model_catalog.catalog import MIN_LATENCY_SAMPLES
 from fulcrum.prompt_analysis import ComplexityLevel, TaskType
+
+from .routing_history import RoutingHistoryStore
 
 
 class PerformanceMetric(StrEnum):
@@ -66,6 +70,23 @@ class MeasuredPerformanceStore:
 
     def is_initialized(self) -> bool:
         return inspect(self._engine).has_table(_measurements.name)
+
+    def lookup(
+        self, history: RoutingHistoryStore,
+    ) -> Callable[[str, TaskType, ComplexityLevel], ModelMeasurements] | None:
+        have_reports, have_history = self.is_initialized(), history.has_history()
+        if not have_history:
+            return self.latest if have_reports else None
+
+        def read(model_id: str, task: TaskType, level: ComplexityLevel) -> ModelMeasurements:
+            reported = self.latest(model_id, task, level) if have_reports else ModelMeasurements()
+            observed = history.recent_performance(model_id, self._catalog.get(model_id).provider_model, task, level)
+            latency = reported.p95_latency_ms
+            if latency is None or latency.sample_count < MIN_LATENCY_SAMPLES:
+                latency = observed.p95_latency_ms or latency
+            return ModelMeasurements(latency, reported.quality, observed.median_output_tokens)
+
+        return read
 
     def record(
         self,

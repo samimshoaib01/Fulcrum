@@ -94,6 +94,7 @@ class MeasuredValue:
 class ModelMeasurements:
     p95_latency_ms: MeasuredValue | None = None
     quality: MeasuredValue | None = None
+    median_output_tokens: MeasuredValue | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,10 @@ class PerformanceValue:
 class ModelPerformance:
     p95_latency_ms: PerformanceValue
     quality: PerformanceValue
+
+
+MIN_LATENCY_SAMPLES = 20
+MIN_OUTPUT_TOKEN_SAMPLES = 20
 
 
 def _performance_value(
@@ -145,7 +150,7 @@ class ModelCatalog(BaseModel):
         complexity: ComplexityLevel,
         *,
         measurements: ModelMeasurements | None = None,
-        min_latency_samples: int = 20,
+        min_latency_samples: int = MIN_LATENCY_SAMPLES,
         min_quality_samples: int = 5,
     ) -> ModelPerformance:
         if min_latency_samples <= 0 or min_quality_samples <= 0:

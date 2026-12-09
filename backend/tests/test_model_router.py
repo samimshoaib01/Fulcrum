@@ -120,7 +120,9 @@ def test_budget_checks_reserved_output_and_score_uses_expected_output(profiles, 
     assert result.selected_model_id == "mock:a"
     assert candidate.expected_cost_usd == Decimal("0.00068")
     assert candidate.reserved_cost_usd == Decimal("0.001")
-    assert candidate.scores[_MEDIUM].affordability == pytest.approx(1 - 0.00068 / 0.006)
+    assert candidate.scores[_MEDIUM].affordability == 0.5
+    assert result.normalization.cost_pivot_usd == Decimal("0.00068")
+    assert candidate.output_tokens_source == "provided"
     assert result.fallback_model_ids == ()
 
 
@@ -227,14 +229,50 @@ def test_ties_have_a_stable_order_independent_of_catalog_order(profiles, analysi
     assert _by_id(result)["mock:z"].reasons[0].code == "tie_break"
 
 
-def test_adding_a_model_does_not_rescale_existing_scores(profiles, analysis):
-    original = _by_id(_router(profiles).route(analysis, 1000))
+def test_eligible_medians_rescale_smoothly_and_preserve_outlier_order(profiles, analysis):
+    original = _router(profiles).route(analysis, 1000)
     profiles["mock:new"] = _spec("5.00", "8.00", 5000, 0.50, 0.20)
-    updated = _by_id(_router(profiles).route(analysis, 1000))
+    updated = _router(profiles).route(analysis, 1000)
+    assert original.normalization.latency_pivots_ms[_MEDIUM] == 900
+    assert updated.normalization.latency_pivots_ms[_MEDIUM] == 925
+    assert updated.normalization.cost_pivot_usd == Decimal("0.002518")
+    candidates = _by_id(updated)
+    outlier = candidates["mock:new"].scores[_MEDIUM]
+    assert outlier.speed == pytest.approx(925 / 5925)
+    assert 0 < outlier.affordability < candidates["mock:c"].scores[_MEDIUM].affordability
 
-    assert updated["mock:a"].scores == original["mock:a"].scores
-    assert updated["mock:b"].scores == original["mock:b"].scores
-    assert updated["mock:new"].scores[_MEDIUM].speed == 0
+    profiles["mock:new"]["enabled"] = False
+    rejected = _router(profiles).route(analysis, 1000)
+    assert rejected.normalization == original.normalization
+    assert _by_id(rejected)["mock:b"].scores == _by_id(original)["mock:b"].scores
+
+
+def test_cost_estimates_use_observed_output_with_limits_and_explicit_override(profiles, analysis):
+    def measured(model_id, *_):
+        count = 19 if model_id == "mock:b" else 20
+        return ModelMeasurements(median_output_tokens=MeasuredValue(40, count))
+
+    router = _router(profiles)
+    measured_costs = _by_id(router.route(analysis, 1000, measurements=measured))
+    assert measured_costs["mock:a"].expected_cost_usd == Decimal("0.000632")
+    assert measured_costs["mock:a"].output_tokens_source == "measured"
+    assert measured_costs["mock:b"].expected_output_tokens == 256
+    assert measured_costs["mock:b"].output_tokens_source == "estimate"
+
+    capped = _by_id(router.route(analysis, 1000, RoutingOptions(max_output_tokens=20), measurements=measured))
+    assert capped["mock:a"].expected_output_tokens == 20
+    assert capped["mock:a"].expected_cost_usd == capped["mock:a"].reserved_cost_usd
+    explicit = _by_id(router.route(analysis, 1000, RoutingOptions(expected_output_tokens=80), measurements=measured))
+    assert explicit["mock:a"].expected_output_tokens == 80
+    assert explicit["mock:a"].output_tokens_source == "provided"
+
+
+def test_free_and_paid_models_keep_distinct_affordability(profiles, analysis):
+    profiles["mock:a"].update(input_usd_per_million_tokens="0", output_usd_per_million_tokens="0")
+    result = _router(profiles).route(analysis, 1000)
+    assert result.normalization.cost_pivot_usd == Decimal("0.002518")
+    scores = {key: candidate.scores[_MEDIUM].affordability for key, candidate in _by_id(result).items()}
+    assert scores["mock:a"] == 1 > scores["mock:b"] > scores["mock:c"] > 0
 
 
 def _rules(*rules):

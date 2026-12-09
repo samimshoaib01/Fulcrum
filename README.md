@@ -183,7 +183,11 @@ Set `preference` to `cost`, `speed`, `quality`, or `balanced`. The first three a
 
 Use `required_capabilities` to add explicit requirements and `attachments` to supply attachment kinds. Models must fit the input and `max_output_tokens` reserve, and must fit `max_cost_usd` when provided. Input tokens are estimated from the prompt text if omitted. For attachments, provide `input_tokens` for the full input. Cost uses configured token prices, with `expected_output_tokens` for scoring and `max_output_tokens` for checking the cap.
 
-The response contains the selected model, ranked fallback IDs, and reasons and scores for each model. The scoring references default to USD 0.006 per request and 1,500 ms p95 latency. Override them with `FULCRUM_ROUTING_COST_REFERENCE_USD` and `FULCRUM_ROUTING_LATENCY_REFERENCE_MS`. Lower cost and latency score higher, with the score reaching zero at its reference point. Measured values are used when enough samples exist. Unknown quality uses a ranking score of 0.35 and remains unknown in the trace.
+The response contains the selected model, ranked fallbacks, score breakdowns, and reasons. Fulcrum normalizes cost against the median positive estimated request cost in the eligible pool and normalizes speed against the median effective p95 latency at each plausible complexity. For a positive cost or latency, the score is `median / (median + value)`. Slower or more expensive models keep distinct scores even when their values are far above the median. A free request gets full affordability. The decision's `normalization` field shows the medians used.
+
+For each candidate, Fulcrum estimates request cost from the input token count, typical output length, and catalog prices. An explicit output estimate takes precedence. Otherwise, after 20 reported output counts from recent successful calls for the same model version, task, and complexity, Fulcrum uses the median clipped to the request's output limit. The initial estimate remains available for new models. Budget checks still reserve for the maximum requested output.
+
+Latency uses a qualified benchmark summary or the p95 of recent successful provider calls when there are at least 20 samples. The catalog supplies cold-start latency. Request history supplies at most 100 recent successful calls per model version, task, and complexity, and the trace reports which measurements were used. Unknown quality uses a ranking score of 0.35 and remains unknown in the trace.
 
 An explicit `min_quality` applies at every plausible complexity level. If different plausible levels favor different models, the router requires a quality score of at least 0.70 at the hardest plausible level. If the original winner fails this check, the router ranks the remaining candidates at that level.
 
@@ -336,7 +340,9 @@ python -m fulcrum.evaluation routerbench /path/to/routerbench.csv \
   --fixed together:mistral-7b --fixed openai:gpt-4-1106-preview --limit 0
 ```
 
-The replay catalog has illustrative historical estimates to drive selection. The report uses the dataset's recorded quality and cost. The replay uses heuristics and looks up the selected model's result. It has no provider calls, measured latency, or simulated retries and fallbacks.
+The replay catalog has illustrative historical estimates to drive selection. The report uses the dataset's recorded quality and cost. Replay uses heuristics and looks up the selected model's result, so the latency metric is unavailable. It does not simulate retries or fallbacks.
+
+Pass `--measurements-db /path/to/calibration.db` to use a read-only SQLite snapshot from earlier, separate calibration traffic. Keep those prompts separate from the scored cases. Qualifying latency and output-token readings then inform live or replay routing for matching model versions and request categories. Reports include how often selected models used measured inputs. For historical RouterBench models without telemetry, the replay uses catalog estimates.
 
 The JSON report includes a case fingerprint, the model catalog used, per-case decisions, results by task group, and direct comparisons with each fixed baseline. Compare pass rate, mean score, estimated generation cost per pass, and live p95 latency. Live latency covers prompt analysis, routing, and generation, including retries, and excludes grading. Calls without complete usage reduce cost coverage, and the report omits total-cost comparisons when either arm has incomplete coverage.
 

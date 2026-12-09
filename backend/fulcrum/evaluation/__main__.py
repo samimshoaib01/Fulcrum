@@ -3,8 +3,10 @@ import asyncio
 import hashlib
 import json
 import subprocess
+from contextlib import contextmanager
 from dataclasses import asdict
 from decimal import Decimal
+from functools import cache
 from pathlib import Path
 from random import Random
 
@@ -14,6 +16,9 @@ from fulcrum.config import Settings
 from fulcrum.model_catalog import ModelCatalog, load_model_catalog
 from fulcrum.prompt_analysis import HeuristicPromptAnalyzer, create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
+from fulcrum.storage.database import make_engine
+from fulcrum.storage.model_performance import MeasuredPerformanceStore
+from fulcrum.storage.routing_history import RoutingHistoryStore
 
 from .datasets import load_cases
 from .graders import HumanEvalGrader, gsm8k_grade, mmlu_grade
@@ -32,6 +37,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-output-tokens", type=int, default=512)
     parser.add_argument("--human-eval-image", default="python:3.11-slim")
+    parser.add_argument("--measurements-db", type=Path, help="Optional SQLite snapshot from separate calibration traffic")
     parser.add_argument("--output", type=Path, help="Write full JSON report to this path instead of stdout")
     return parser
 
@@ -54,6 +60,23 @@ def _pool(catalog: ModelCatalog, ids: list[str] | None, available) -> ModelCatal
     return ModelCatalog(models={model_id: enabled[model_id] for model_id in selected})
 
 
+@contextmanager
+def _measurements(path: Path | None, catalog: ModelCatalog):
+    if path is None:
+        yield None
+        return
+    if not path.is_file():
+        raise ValueError("The calibration database must be an existing SQLite file")
+    engine = make_engine(f"sqlite:///{path.resolve().as_uri()}?mode=ro&uri=true")
+    try:
+        lookup = MeasuredPerformanceStore(engine, catalog).lookup(RoutingHistoryStore(engine))
+        if lookup is None:
+            raise ValueError("The calibration database has no Fulcrum measurements or history")
+        yield cache(lookup)
+    finally:
+        engine.dispose()
+
+
 async def _run(args) -> dict:
     settings = Settings()
     catalog = load_model_catalog(path=args.catalog, settings=settings)
@@ -67,7 +90,8 @@ async def _run(args) -> dict:
             raise ValueError("Use --replay-model to define the complete RouterBench pool")
         pool = _pool(catalog, list(mapping), {model.provider for model in catalog.models.values()})
         arms = build_arms(pool, args.fixed, settings)
-        results = replay(cases, arms, HeuristicPromptAnalyzer(), args.max_output_tokens)
+        with _measurements(args.measurements_db, pool) as measure:
+            results = replay(cases, arms, HeuristicPromptAnalyzer(), args.max_output_tokens, measure)
     else:
         if mapping:
             raise ValueError("--replay-model is only available for RouterBench")
@@ -81,8 +105,8 @@ async def _run(args) -> dict:
             providers = make_providers(settings, client)
             pool = _pool(catalog, args.model, providers)
             arms = build_arms(pool, args.fixed, settings, providers)
-            with create_prompt_analyzer(settings) as analyzer:
-                results = await live(cases, arms, analyzer, grader, args.max_output_tokens, args.seed)
+            with create_prompt_analyzer(settings) as analyzer, _measurements(args.measurements_db, pool) as measure:
+                results = await live(cases, arms, analyzer, grader, args.max_output_tokens, args.seed, measure)
 
     summaries = summarize(results)
     fingerprint = hashlib.sha256()
@@ -94,6 +118,8 @@ async def _run(args) -> dict:
         "execution": "replay" if mapping else "live",
         "seed": args.seed,
         "max_output_tokens": args.max_output_tokens,
+        "normalization": "eligible-median-ratio",
+        "calibration_database_used": args.measurements_db is not None,
         "case_count": len(cases),
         "case_fingerprint_sha256": fingerprint.hexdigest(),
         "models": pool.model_dump(mode="json")["models"],

@@ -1,7 +1,10 @@
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
+from decimal import Decimal
+from statistics import median
 
 from fulcrum.model_catalog import ModelCatalog, ModelMeasurements, ModelSpec, Provider
+from fulcrum.model_catalog.catalog import MIN_OUTPUT_TOKEN_SAMPLES
 from fulcrum.prompt_analysis import Capability, ComplexityLevel, PromptAnalysis, TaskType
 
 from .learning import ExplorationTrace, FeedbackCounts, LearningSnapshot, ThompsonExploration, quality_belief
@@ -14,6 +17,7 @@ from .types import (
     RoutingOptions,
     RoutingPolicy,
     Score,
+    ScoreNormalization,
     Weights,
 )
 
@@ -61,6 +65,35 @@ def _rank(
 
 def _top_model_changes(ranked: list[CandidateDecision], levels: tuple[ComplexityLevel, ...]) -> bool:
     return any(_rank(ranked, level)[0].model_id != ranked[0].model_id for level in levels[1:])
+
+
+def _normalize_scores(
+    candidates: list[CandidateDecision], levels: tuple[ComplexityLevel, ...], weights: Weights,
+) -> tuple[list[CandidateDecision], ScoreNormalization]:
+    # A typical eligible model scores 0.5 on each dimension. A ratio preserves
+    # ordering and avoids flattening all values above a fixed threshold to zero.
+    positive_costs = [candidate.expected_cost_usd for candidate in candidates if candidate.expected_cost_usd > 0]
+    cost_pivot = median(positive_costs) if positive_costs else Decimal(0)
+    latency_pivots = {}
+    for level in levels:
+        latencies = [candidate.scores[level].p95_latency_ms.value for candidate in candidates]
+        known = [latency for latency in latencies if latency is not None]
+        if known:
+            latency_pivots[level] = median(known)
+
+    scored = []
+    for candidate in candidates:
+        cost = candidate.expected_cost_usd
+        affordability = 1.0 if cost == 0 else float(cost_pivot / (cost_pivot + cost))
+        normalized = {}
+        for level, score in candidate.scores.items():
+            latency = score.p95_latency_ms.value
+            pivot = latency_pivots.get(level)
+            speed = pivot / (pivot + latency) if pivot is not None and latency is not None else 0.0
+            total = weights.cost * affordability + weights.speed * speed + weights.quality * score.quality
+            normalized[level] = replace(score, affordability=affordability, speed=speed, total=total)
+        scored.append(replace(candidate, scores=normalized))
+    return scored, ScoreNormalization(cost_pivot, latency_pivots)
 
 
 class ModelRouter:
@@ -113,6 +146,10 @@ class ModelRouter:
                 candidates[model_id] = candidate
 
         eligible = [candidate for candidate in candidates.values() if not candidate.reasons]
+        normalization = None
+        if eligible:
+            eligible, normalization = _normalize_scores(eligible, levels, weights)
+            candidates.update((candidate.model_id, candidate) for candidate in eligible)
         ranked = _rank(eligible, primary)
         hardest = max(levels, key=_LEVEL_ORDER.index)
         if ranked and len(levels) > 1:
@@ -166,6 +203,7 @@ class ModelRouter:
             effective_max_cost_usd=effects.max_cost_usd,
             rule_trace=effects.explain(boosted),
             exploration=explored,
+            normalization=normalization,
         )
 
     def _evaluate(
@@ -181,7 +219,8 @@ class ModelRouter:
         measurements: MeasurementLookup | None,
         learning: LearningSnapshot | None,
     ) -> CandidateDecision:
-        expected_cost = model.estimate_token_cost(input_tokens, options.output_estimate())
+        output_tokens = options.output_estimate()
+        output_source = "provided" if options.expected_output_tokens is not None else "estimate"
         reserved_cost = model.estimate_token_cost(input_tokens, options.max_output_tokens)
         rejected = []
         if not model.enabled:
@@ -216,13 +255,14 @@ class ModelRouter:
 
         scores = {}
         if not rejected:
-            weights = _WEIGHTS[options.preference]
-            affordability = 1 - float(min(1, expected_cost / self._policy.cost_reference_usd))
-            for level in levels:
+            for index, level in enumerate(levels):
                 measured = measurements(model_id, task, level) if measurements is not None else None
+                if index == 0 and output_source == "estimate" and measured is not None:
+                    observed = measured.median_output_tokens
+                    if observed is not None and observed.sample_count >= MIN_OUTPUT_TOKEN_SAMPLES:
+                        output_tokens = min(options.max_output_tokens, max(0, round(observed.value)))
+                        output_source = "measured"
                 performance = self._catalog.performance_for(model_id, task, level, measurements=measured)
-                latency = performance.p95_latency_ms.value
-                speed = 0.0 if latency is None else 1 - min(1, latency / self._policy.latency_reference_ms)
                 quality = performance.quality.value
                 quality_score = self._policy.unknown_quality_score if quality is None else quality
                 belief = None
@@ -231,15 +271,15 @@ class ModelRouter:
                     belief = quality_belief(quality_score, feedback)
                     if feedback.positive or feedback.negative:
                         quality_score = belief.mean
-                total = weights.cost * affordability + weights.speed * speed + weights.quality * quality_score
                 scores[level] = Score(
-                    affordability, speed, quality_score, total, performance.p95_latency_ms,
+                    0.0, 0.0, quality_score, 0.0, performance.p95_latency_ms,
                     performance.quality, quality_belief=belief,
                 )
 
         candidate = CandidateDecision(
-            model_id, model.provider, model.provider_model, expected_cost, reserved_cost,
-            "rejected", tuple(rejected), scores,
+            model_id, model.provider, model.provider_model, model.estimate_token_cost(input_tokens, output_tokens),
+            reserved_cost, "rejected", tuple(rejected), scores,
+            expected_output_tokens=output_tokens, output_tokens_source=output_source,
         )
         if not rejected and options.min_quality is not None:
             candidate = replace(candidate, reasons=_quality_rejections(candidate, levels, options.min_quality))

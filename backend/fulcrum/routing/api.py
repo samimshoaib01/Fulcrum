@@ -108,6 +108,7 @@ def _plan(
 ) -> RoutingPreview:
     analyzer: PromptAnalyzer = request.app.state.prompt_analyzer
     store: MeasuredPerformanceStore = request.app.state.performance_store
+    history: RoutingHistoryStore = request.app.state.routing_history_store
     rules = (
         _get_rules(request.app.state.routing_rule_store, body.rule_set_id)
         if body.rule_set_id is not None else None
@@ -120,7 +121,6 @@ def _plan(
 
     learning = {}
     if not analysis.needs_clarification:
-        history: RoutingHistoryStore = request.app.state.routing_history_store
         levels = (analysis.complexity_level, *analysis.plausible_complexity_levels)
         try:
             learning = history.learning_snapshot(analysis.task_type, levels)
@@ -128,9 +128,10 @@ def _plan(
             logger.warning("Routing feedback state is unavailable.")
 
     try:
-        available = not analysis.needs_clarification and store.is_initialized()
+        lookup = store.lookup(history) if not analysis.needs_clarification else None
+        available = lookup is not None
         decision = model_router.route(
-            analysis, input_tokens, body, measurements=store.latest if available else None,
+            analysis, input_tokens, body, measurements=lookup,
             rules=rules, learning=learning, exploration=exploration,
         )
     except SQLAlchemyError:

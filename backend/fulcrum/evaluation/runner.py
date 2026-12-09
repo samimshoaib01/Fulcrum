@@ -11,8 +11,9 @@ from fulcrum.execution import ModelExecutor, ProviderCircuitBreaker, RetryPolicy
 from fulcrum.model_catalog import ModelCatalog, Provider
 from fulcrum.prompt_analysis import ComplexityLevel, PromptAnalysis, PromptAnalyzer, TaskType
 from fulcrum.providers.types import LLMProvider, Message, estimate_text_tokens
-from fulcrum.routing import ModelRouter, RoutingPolicy
-from fulcrum.routing.types import Preference, RoutingOptions
+from fulcrum.routing import ModelRouter
+from fulcrum.routing.router import MeasurementLookup
+from fulcrum.routing.types import Preference, RoutingDecision, RoutingOptions
 
 from .datasets import Case
 
@@ -30,6 +31,10 @@ class Result:
     latency_ms: float | None
     complexity: str | None = None
     attempts: int | None = None
+    latency_source: str | None = None
+    output_tokens_source: str | None = None
+    measured_latency_candidates: int = 0
+    measured_output_candidates: int = 0
 
 
 @dataclass(frozen=True)
@@ -49,15 +54,11 @@ def build_arms(
 ) -> list[Arm]:
     if not fixed or len(set(fixed)) != len(fixed) or not set(fixed) <= catalog.models.keys():
         raise ValueError("Provide distinct --fixed IDs from the model pool")
-    policy = RoutingPolicy(
-        cost_reference_usd=settings.routing_cost_reference_usd,
-        latency_reference_ms=settings.routing_latency_reference_ms,
-    )
     capabilities = {name: provider.capabilities for name, provider in providers.items()} if providers is not None else None
 
     def make_arm(name: str, pool: ModelCatalog, preference: Preference, model_id: str | None = None) -> Arm:
         available = providers.keys() if providers is not None else {model.provider for model in pool.models.values()}
-        router = ModelRouter(pool, available, policy, provider_capabilities=capabilities)
+        router = ModelRouter(pool, available, provider_capabilities=capabilities)
         executor = None
         if providers is not None:
             executor = ModelExecutor(
@@ -81,36 +82,59 @@ def build_arms(
     ]
 
 
-def _decision(arm: Arm, case: Case, analysis: PromptAnalysis, max_tokens: int):
+def _decision(
+    arm: Arm, case: Case, analysis: PromptAnalysis, max_tokens: int, measurements: MeasurementLookup | None,
+) -> RoutingDecision:
     return arm.router.route(
         analysis, estimate_text_tokens(case.prompt),
         RoutingOptions(preference=arm.preference, max_output_tokens=max_tokens),
+        measurements=measurements if arm.fixed is None else None,
     )
 
 
-def replay(cases: list[Case], arms: list[Arm], analyzer: PromptAnalyzer, max_tokens: int) -> list[Result]:
+def _score_sources(decision: RoutingDecision) -> dict:
+    level = decision.ranking_level
+    if level is None:
+        return {}
+    candidates = [candidate for candidate in decision.candidates if candidate.rank is not None]
+    selected = next(candidate for candidate in candidates if candidate.rank == 1)
+    return {
+        "latency_source": selected.scores[level].p95_latency_ms.source,
+        "output_tokens_source": selected.output_tokens_source,
+        "measured_latency_candidates": sum(c.scores[level].p95_latency_ms.source == "measured" for c in candidates),
+        "measured_output_candidates": sum(c.output_tokens_source == "measured" for c in candidates),
+    }
+
+
+def replay(
+    cases: list[Case], arms: list[Arm], analyzer: PromptAnalyzer, max_tokens: int,
+    measurements: MeasurementLookup | None = None,
+) -> list[Result]:
     results = []
     for case in cases:
         analysis = analyzer.analyze(case.prompt)
         for arm in arms:
-            decision = _decision(arm, case, _FIXED_ANALYSIS if arm.fixed else analysis, max_tokens)
+            decision = _decision(arm, case, _FIXED_ANALYSIS if arm.fixed else analysis, max_tokens, measurements)
             selected = decision.selected_model_id
             outcome = (case.recorded or {}).get(selected) if selected is not None else None
+            sources = _score_sources(decision)
             if outcome is not None:
                 status = "pass" if outcome.score == 1 else "incorrect"
                 results.append(Result(case.id, case.group, arm.name, selected, selected, status, outcome.score,
-                                      outcome.cost_usd, None, None if arm.fixed else analysis.complexity_level))
+                                      outcome.cost_usd, None, None if arm.fixed else analysis.complexity_level,
+                                      **sources))
             else:
                 status = "missing_recording" if selected else decision.status
                 results.append(Result(case.id, case.group, arm.name, selected, None, status, 0,
                                       None if selected else Decimal(0), None,
-                                      None if arm.fixed else analysis.complexity_level))
+                                      None if arm.fixed else analysis.complexity_level,
+                                      **sources))
     return results
 
 
 async def live(
     cases: list[Case], arms: list[Arm], analyzer: PromptAnalyzer, grade: Callable[[Case, str], str],
-    max_tokens: int, seed: int,
+    max_tokens: int, seed: int, measurements: MeasurementLookup | None = None,
 ) -> list[Result]:
     results = []
     rng = Random(seed)
@@ -121,7 +145,7 @@ async def live(
             assert arm.executor is not None
             started = perf_counter_ns()
             analysis = _FIXED_ANALYSIS if arm.fixed else analyzer.analyze(case.prompt)
-            decision = _decision(arm, case, analysis, max_tokens)
+            decision = _decision(arm, case, analysis, max_tokens, measurements)
             execution = await arm.executor.generate(decision, (Message("user", case.prompt),))
             latency = (perf_counter_ns() - started) / 1_000_000
             successful = execution.result
@@ -136,7 +160,7 @@ async def live(
             results.append(Result(
                 case.id, case.group, arm.name, decision.selected_model_id, execution.served_model_id,
                 status, float(status == "pass"), cost, latency, None if arm.fixed else analysis.complexity_level,
-                len(attempts),
+                len(attempts), **_score_sources(decision),
             ))
     return results
 
@@ -155,6 +179,10 @@ def _summary(rows: list[Result]) -> dict:
         "cost_per_pass_usd": comparable_cost / passed if comparable_cost is not None and passed else None,
         "p95_latency_ms": latencies[ceil(len(latencies) * 0.95) - 1] if latencies else None,
         "served_models": dict(Counter(row.served_model for row in rows if row.served_model is not None)),
+        "latency_sources": dict(Counter(row.latency_source for row in rows if row.latency_source)),
+        "output_tokens_sources": dict(Counter(row.output_tokens_source for row in rows if row.output_tokens_source)),
+        "cases_with_measured_latency": sum(row.measured_latency_candidates > 0 for row in rows),
+        "cases_with_measured_output_tokens": sum(row.measured_output_candidates > 0 for row in rows),
     }
 
 

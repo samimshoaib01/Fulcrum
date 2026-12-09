@@ -9,13 +9,15 @@ from types import SimpleNamespace
 import pytest
 
 from fulcrum.config import Settings
-from fulcrum.evaluation.__main__ import _parser, _run
-from fulcrum.evaluation.datasets import Case, load_cases
+from fulcrum.evaluation.__main__ import _measurements, _parser, _run
+from fulcrum.evaluation.datasets import Case, RecordedOutcome, load_cases
 from fulcrum.evaluation.graders import HumanEvalGrader, gsm8k_grade, mmlu_grade
 from fulcrum.evaluation.runner import build_arms, compare, live, replay, summarize
 from fulcrum.model_catalog import ModelCatalog, ModelSpec, Provider
 from fulcrum.prompt_analysis import ComplexityLevel, PromptAnalysis, TaskType
 from fulcrum.providers.types import GenerationResult, TokenUsage
+from fulcrum.storage.database import make_engine
+from fulcrum.storage.model_performance import MeasuredPerformanceStore, PerformanceMetric
 
 
 FAST = "mock:fast"
@@ -137,6 +139,28 @@ def test_routerbench_is_paired_and_scores_missing_recordings_explicitly(tmp_path
     paired = next(row for row in compare(summaries) if row["arm"] == "router:quality" and row["baseline"] == f"fixed:{FAST}")
     assert paired["pass_rate_delta_pp"] == 100
     assert paired["cost_delta_usd"] is None
+
+
+def test_replay_can_score_with_a_frozen_calibration_database(tmp_path, catalog):
+    database = tmp_path / "calibration data.db"
+    engine = make_engine(f"sqlite:///{database}")
+    try:
+        store = MeasuredPerformanceStore(engine, catalog)
+        store.initialize()
+        store.record(STRONG, TaskType.FACTUAL, ComplexityLevel.EASY,
+                     PerformanceMetric.P95_LATENCY_MS, value=1, sample_count=20)
+    finally:
+        engine.dispose()
+    arms = build_arms(catalog, [FAST, STRONG], Settings(_env_file=None))
+    samples = {FAST: RecordedOutcome(0, Decimal(0)), STRONG: RecordedOutcome(1, Decimal("0.01"))}
+    case = Case("sample", "factual", "What is the capital of France?", recorded=samples)
+    with _measurements(database, catalog) as measure:
+        rows = replay([case], arms, Analyzer(), 512, measure)
+    speed = next(row for row in rows if row.arm == "router:speed")
+    assert speed.selected_model == STRONG
+    assert speed.latency_source == "measured"
+    fixed = next(row for row in rows if row.arm == f"fixed:{STRONG}")
+    assert fixed.measured_latency_candidates == 0
 
 
 def test_live_arms_share_the_prompt_and_apply_grading_to_actual_answers(catalog):

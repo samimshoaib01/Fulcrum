@@ -11,7 +11,7 @@ from fulcrum.execution import ModelExecutor, ProviderCircuitBreaker, RetryPolicy
 from fulcrum.model_catalog import Provider, load_model_catalog
 from fulcrum.prompt_analysis import create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
-from fulcrum.routing import ModelRouter, RoutingPolicy
+from fulcrum.routing import ModelRouter
 from fulcrum.routing.api import api as routing_api
 from fulcrum.routing.learning import ThompsonExploration
 from fulcrum.storage.billing import BillingStore
@@ -30,11 +30,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             catalog = load_model_catalog(settings=active_settings)
             providers = {Provider(name) for name in active_settings.routing_available_providers}
-            policy = RoutingPolicy(
-                cost_reference_usd=active_settings.routing_cost_reference_usd,
-                latency_reference_ms=active_settings.routing_latency_reference_ms,
-            )
-            app.state.model_router = ModelRouter(catalog, providers, policy)
+            app.state.model_router = ModelRouter(catalog, providers)
             app.state.performance_store = MeasuredPerformanceStore(engine, catalog)
             app.state.routing_rule_store = RoutingRuleStore(engine, catalog)
             app.state.routing_history_store = RoutingHistoryStore(engine)
@@ -44,7 +40,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 async with httpx2.AsyncClient() as provider_client:
                     adapters = make_providers(active_settings, provider_client)
                     app.state.generation_router = ModelRouter(
-                        catalog, adapters.keys(), policy,
+                        catalog, adapters.keys(),
                         provider_capabilities={name: adapter.capabilities for name, adapter in adapters.items()},
                     )
                     app.state.model_executor = ModelExecutor(

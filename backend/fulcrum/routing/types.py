@@ -47,8 +47,6 @@ class RoutingOptions(BaseModel):
 class RoutingPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    cost_reference_usd: Annotated[Decimal, Field(gt=0, allow_inf_nan=False)] = Decimal("0.006")
-    latency_reference_ms: PositiveInt = 1500
     unknown_quality_score: QualityFloor = 0.35
     uncertain_quality_floor: QualityFloor = 0.70
 
@@ -58,6 +56,12 @@ class Weights:
     cost: float
     speed: float
     quality: float
+
+
+@dataclass(frozen=True)
+class ScoreNormalization:
+    cost_pivot_usd: Decimal
+    latency_pivots_ms: dict[ComplexityLevel, float]
 
 
 @dataclass(frozen=True)
@@ -90,6 +94,8 @@ class CandidateDecision:
     reasons: tuple[Reason, ...]
     scores: dict[ComplexityLevel, Score]
     rank: int | None = None
+    expected_output_tokens: int | None = None
+    output_tokens_source: Literal["provided", "measured", "estimate"] = "estimate"
 
 
 @dataclass(frozen=True)
@@ -113,3 +119,4 @@ class RoutingDecision:
     effective_max_cost_usd: Decimal | None = None
     rule_trace: tuple[RuleTrace, ...] = ()
     exploration: ExplorationTrace | None = None
+    normalization: ScoreNormalization | None = None

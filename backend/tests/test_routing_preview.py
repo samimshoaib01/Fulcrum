@@ -7,6 +7,7 @@ from fulcrum.model_catalog import load_model_catalog
 from fulcrum.prompt_analysis import ComplexityLevel, TaskType
 from fulcrum.storage.database import make_engine
 from fulcrum.storage.model_performance import MeasuredPerformanceStore, PerformanceMetric
+from fulcrum.storage.routing_history import RoutingHistoryStore
 
 
 @pytest.fixture
@@ -122,9 +123,8 @@ def test_preview_validates_request_inputs(settings, data):
         assert client.post("/routing/preview", json=data).status_code == 422
 
 
-def test_preview_uses_configured_scoring_reference_points(settings):
-    configured = settings.model_copy(update={"routing_latency_reference_ms": 1000})
-    with TestClient(create_app(configured)) as client:
+def test_preview_explains_eligible_pool_normalization(settings):
+    with TestClient(create_app(settings)) as client:
         response = client.post("/routing/preview", json={
             "prompt": "What is the capital of France?",
             "max_cost_usd": "0.001",
@@ -134,12 +134,41 @@ def test_preview_uses_configured_scoring_reference_points(settings):
 
     assert response.status_code == 200, response.text
     decision = response.json()["decision"]
-    assert decision["policy"]["latency_reference_ms"] == 1000
+    assert decision["normalization"]["latency_pivots_ms"]["easy"] == 10
+    assert decision["normalization"]["cost_pivot_usd"] == "0"
     assert decision["max_cost_usd"] == "0.001"
     assert decision["min_quality"] == 0.6
     selected = next(item for item in decision["candidates"] if item["status"] == "selected")
-    assert selected["scores"]["easy"]["speed"] == pytest.approx(0.99)
+    assert selected["scores"]["easy"]["speed"] == 0.5
+    rejected = next(item for item in decision["candidates"] if item["model_id"] == "mock:reasoning")
+    assert rejected["reasons"][0]["code"] == "quality_unknown"
     assert "post" in schema.json()["paths"]["/routing/preview"]
+
+
+def test_preview_reads_served_attempt_latency_and_usage_from_existing_history(settings):
+    engine = make_engine(settings.database_url)
+    try:
+        store = RoutingHistoryStore(engine)
+        for i in range(21):
+            request_id = store.begin(TaskType.FACTUAL, ComplexityLevel.EASY, {})
+            store.finish(request_id, "completed", [
+                {"model_id": "mock:fast", "status": "failed", "elapsed_ms": 9900, "usage": {"output_tokens": 9999}},
+                {"model_id": "mock:reasoning", "status": "completed", "elapsed_ms": 100 + i,
+                 "usage": {"output_tokens": 25 + i}},
+            ], None, "mock:reasoning", "mock-reasoning" if i < 20 else "older-version")
+    finally:
+        engine.dispose()
+
+    with TestClient(create_app(settings)) as client:
+        response = client.post("/routing/preview", json={"prompt": "What is the capital of France?"}).raise_for_status()
+    decision = response.json()["decision"]
+    candidates = {item["model_id"]: item for item in decision["candidates"]}
+    assert candidates["mock:reasoning"]["scores"]["easy"]["p95_latency_ms"] == {
+        "value": 118, "source": "measured", "sample_count": 20,
+    }
+    assert candidates["mock:reasoning"]["expected_output_tokens"] == 34
+    assert candidates["mock:reasoning"]["output_tokens_source"] == "measured"
+    assert candidates["mock:fast"]["scores"]["easy"]["p95_latency_ms"]["source"] == "estimate"
 
 
 _FORCE_CODING = {

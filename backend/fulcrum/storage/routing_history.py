@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 from enum import StrEnum
+from math import ceil
+from statistics import median
 from threading import Lock
 from typing import Any
 from uuid import UUID, uuid4
@@ -11,6 +13,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.schema import CreateIndex, CreateTable
 
+from fulcrum.model_catalog import MeasuredValue, ModelMeasurements
 from fulcrum.prompt_analysis import ComplexityLevel, TaskType
 from fulcrum.routing.learning import FeedbackCounts, LearningSnapshot
 
@@ -71,6 +74,10 @@ _state = Table(
     CheckConstraint("positive >= 0 AND negative >= 0"),
 )
 _state_by_task = Index("ix_routing_feedback_state_task", _state.c.task, _state.c.complexity)
+_recent_served = Index(
+    "ix_routing_history_recent_served", _history.c.task, _history.c.complexity, _history.c.served_model_id,
+    _history.c.served_provider_model, _history.c.status, _history.c.created_at,
+)
 
 
 class RoutingHistoryStore:
@@ -87,6 +94,7 @@ class RoutingHistoryStore:
                 for table in (_history, _state):
                     connection.execute(CreateTable(table, if_not_exists=True))
                 connection.execute(CreateIndex(_state_by_task, if_not_exists=True))
+                connection.execute(CreateIndex(_recent_served, if_not_exists=True))
             self._initialized = True
 
     def begin(
@@ -131,6 +139,40 @@ class RoutingHistoryStore:
         if result.created_at.tzinfo is None:
             result.created_at = result.created_at.replace(tzinfo=timezone.utc)
         return result
+
+    def has_history(self) -> bool:
+        return self._initialized or inspect(self._engine).has_table(_history.name)
+
+    def recent_performance(
+        self, model_id: str, provider_model: str, task: TaskType, level: ComplexityLevel,
+    ) -> ModelMeasurements:
+        with self._engine.connect() as connection:
+            rows = connection.scalars(select(_history.c.attempts).where(
+                _history.c.status == "completed", _history.c.served_model_id == model_id,
+                _history.c.served_provider_model == provider_model,
+                _history.c.task == task.value, _history.c.complexity == level.value,
+            ).order_by(_history.c.created_at.desc(), _history.c.id.desc()).limit(100))
+            latencies, outputs = [], []
+            for attempts in rows:
+                served = next(
+                    (attempt for attempt in reversed(attempts)
+                     if attempt.get("model_id") == model_id and attempt.get("status") == "completed"),
+                    None,
+                )
+                if served is None:
+                    continue
+                elapsed = served.get("elapsed_ms")
+                if type(elapsed) is int and elapsed >= 0:
+                    latencies.append(max(1, elapsed))
+                output = (served.get("usage") or {}).get("output_tokens")
+                if type(output) is int and output >= 0:
+                    outputs.append(output)
+        latencies.sort()
+        return ModelMeasurements(
+            p95_latency_ms=MeasuredValue(latencies[ceil(0.95 * len(latencies)) - 1], len(latencies))
+            if latencies else None,
+            median_output_tokens=MeasuredValue(median(outputs), len(outputs)) if outputs else None,
+        )
 
     def learning_snapshot(
         self, task: TaskType, levels: tuple[ComplexityLevel, ...]
