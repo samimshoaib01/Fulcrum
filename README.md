@@ -189,6 +189,38 @@ An explicit `min_quality` applies at every plausible complexity level. If differ
 
 The preview returns `no_eligible_models` with an empty fallback list when every candidate fails a requirement. The rejections indicate which requirement to review. An underspecified prompt such as “Fix my code” returns `needs_clarification`. Invalid request fields return HTTP 422.
 
+## Save routing rules
+
+Create an ordered rule set with `POST /routing/rule-sets`. A rule can match a task, a complexity level, or both. Leave out `when` for a rule that applies to every classifiable request. A complexity condition applies when that level is the only plausible one.
+
+```json
+{
+  "rules": [
+    {
+      "id": "coding-preference",
+      "when": {"task_type": "coding"},
+      "action": {"type": "prefer_model", "model_id": "mock:reasoning", "boost": 0.10}
+    },
+    {
+      "id": "math-model",
+      "when": {"task_type": "math"},
+      "action": {"type": "force_model", "model_id": "mock:reasoning"}
+    },
+    {
+      "id": "easy-budget",
+      "when": {"complexity": "easy"},
+      "action": {"type": "max_cost", "max_cost_usd": "0.001"}
+    }
+  ]
+}
+```
+
+The first matching `force_model` rule takes priority over any preference. The named model must still pass availability, capability, token, budget, and quality checks. If it fails, the preview returns `no_eligible_models` with an empty fallback list. Without a force rule, the first matching `prefer_model` adds its boost to the model's score once it passes the checks. All matching `exclude_model` rules apply. The lowest cap across the request and matching `max_cost` rules wins.
+
+Use the returned UUID as `rule_set_id` in `POST /routing/preview`. The `rule_trace` lists matching rules, which ones applied or were skipped, and why. Candidate reasons include the IDs of rules responsible for a boost or rejection. If Fulcrum cannot load the requested rule set, the preview stops before model selection and returns an error.
+
+Rule sets are saved in the configured SQLAlchemy database. Use `GET /routing/rule-sets/{id}` to read a list and `PUT /routing/rule-sets/{id}` to replace it atomically. An empty list clears the rules. These endpoints use UUID-based profiles for local development. For a shared deployment, put them behind authentication and verify ownership before reading, editing, or applying a profile.
+
 ## Database configuration
 
 The default URL is `sqlite:///./fulcrum.db`. SQLite creates the file in `backend/` when the health endpoint first connects, provided you start the server there. To change the URL, copy `backend/.env.example` to `backend/.env` and edit `FULCRUM_DATABASE_URL`, or set it in your shell. Shell settings take precedence.

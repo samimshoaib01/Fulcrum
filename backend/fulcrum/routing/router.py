@@ -4,6 +4,7 @@ from dataclasses import replace
 from fulcrum.model_catalog import ModelCatalog, ModelMeasurements, ModelSpec, Provider
 from fulcrum.prompt_analysis import Capability, ComplexityLevel, PromptAnalysis, TaskType
 
+from .rules import ForceModel, PreferModel, RoutingRules, RuleEffects, resolve_rules
 from .types import (
     CandidateDecision,
     Preference,
@@ -55,6 +56,10 @@ def _rank(
     ))
 
 
+def _top_model_changes(ranked: list[CandidateDecision], levels: tuple[ComplexityLevel, ...]) -> bool:
+    return any(_rank(ranked, level)[0].model_id != ranked[0].model_id for level in levels[1:])
+
+
 class ModelRouter:
     def __init__(
         self,
@@ -73,6 +78,7 @@ class ModelRouter:
         options: RoutingOptions | None = None,
         *,
         measurements: MeasurementLookup | None = None,
+        rules: RoutingRules | None = None,
     ) -> RoutingDecision:
         if type(input_tokens) is not int or input_tokens < 0:
             raise ValueError("input_tokens must be a nonnegative integer")
@@ -82,6 +88,7 @@ class ModelRouter:
         required = analysis.required_capabilities | options.required_capabilities
         primary = analysis.complexity_level
         levels = tuple(dict.fromkeys((primary, *analysis.plausible_complexity_levels)))
+        effects = resolve_rules(rules or RoutingRules(), analysis, levels, options.max_cost_usd)
         expected_output = options.output_estimate()
         candidates: dict[str, CandidateDecision] = {}
         reasons: list[Reason] = []
@@ -93,22 +100,27 @@ class ModelRouter:
             for model_id, model in self._catalog.models.items():
                 candidate = self._evaluate(
                     model_id, model, analysis.task_type, levels, required,
-                    input_tokens, options, measurements,
+                    input_tokens, options, effects, measurements,
                 )
                 candidates[model_id] = candidate
 
         eligible = [candidate for candidate in candidates.values() if not candidate.reasons]
         ranked = _rank(eligible, primary)
         hardest = max(levels, key=_LEVEL_ORDER.index)
-        if ranked and hardest != ComplexityLevel.EASY and any(
-            _rank(eligible, level)[0].model_id != ranked[0].model_id for level in levels[1:]
-        ):
-            ranked, ranking_level = self._apply_uncertainty_floor(
-                ranked, candidates, primary, hardest, reasons
-            )
+        if ranked and len(levels) > 1:
+            safeguard = self._uncertainty_reason(ranked, levels, hardest, effects)
+            if safeguard is not None:
+                reasons.append(safeguard)
+                ranked, ranking_level = self._apply_uncertainty_floor(ranked, candidates, primary, hardest)
+
+        boosted = False
+        if effects.force is not None:
+            ranked = self._apply_force(ranked, candidates, effects, reasons)
+        elif effects.prefer is not None:
+            ranked, boosted = self._apply_preference(ranked, ranking_level, effects)
 
         if ranked:
-            self._explain_ranking(ranked, candidates, ranking_level)
+            self._explain_ranking(ranked, candidates, ranking_level, effects)
             status = "selected"
         elif analysis.needs_clarification:
             status = "needs_clarification"
@@ -135,6 +147,8 @@ class ModelRouter:
             max_output_tokens=options.max_output_tokens,
             max_cost_usd=options.max_cost_usd,
             min_quality=options.min_quality,
+            effective_max_cost_usd=effects.max_cost_usd,
+            rule_trace=effects.explain(boosted),
         )
 
     def _evaluate(
@@ -146,6 +160,7 @@ class ModelRouter:
         capabilities: frozenset[Capability],
         input_tokens: int,
         options: RoutingOptions,
+        effects: RuleEffects,
         measurements: MeasurementLookup | None,
     ) -> CandidateDecision:
         expected_cost = model.estimate_token_cost(input_tokens, options.output_estimate())
@@ -155,6 +170,8 @@ class ModelRouter:
             rejected.append(Reason("disabled", "This model is disabled in the catalog."))
         if model.provider not in self._available_providers:
             rejected.append(Reason("provider_unavailable", f"The {model.provider.value} provider is unavailable."))
+        if model_id in effects.excluded:
+            rejected.append(Reason("excluded_by_rule", "Excluded by saved routing rules.", effects.excluded[model_id]))
         missing = capabilities - model.capabilities
         if missing:
             rejected.append(Reason("missing_capabilities", f"Missing capabilities: {', '.join(sorted(missing))}."))
@@ -166,9 +183,10 @@ class ModelRouter:
             rejected.append(Reason(
                 "context_window_exceeded", f"Input and reserved output exceed this model's {model.context_window_tokens} tokens."
             ))
-        if options.max_cost_usd is not None and reserved_cost > options.max_cost_usd:
+        if effects.max_cost_usd is not None and reserved_cost > effects.max_cost_usd:
             rejected.append(Reason(
-                "budget_exceeded", f"Reserved token cost of ${reserved_cost:f} exceeds the ${options.max_cost_usd:f} cap."
+                "budget_exceeded", f"Reserved token cost of ${reserved_cost:f} exceeds the ${effects.max_cost_usd:f} cap.",
+                effects.cap_rule_ids,
             ))
 
         scores = {}
@@ -193,19 +211,42 @@ class ModelRouter:
             candidate = replace(candidate, reasons=_quality_rejections(candidate, levels, options.min_quality))
         return candidate
 
+    def _uncertainty_reason(
+        self,
+        ranked: list[CandidateDecision],
+        levels: tuple[ComplexityLevel, ...],
+        hardest: ComplexityLevel,
+        effects: RuleEffects,
+    ) -> Reason | None:
+        floor = f"Required quality of {self._policy.uncertain_quality_floor:.2f} at {hardest.value} complexity."
+        if _top_model_changes(ranked, levels):
+            return Reason("complexity_safeguard", f"The top model changed across plausible levels. {floor}")
+        if effects.force is not None and isinstance(effects.force.action, ForceModel):
+            forced_id = effects.force.action.model_id
+            if any(candidate.model_id == forced_id for candidate in ranked) and (
+                _rank(ranked, hardest)[0].model_id != forced_id
+            ):
+                return Reason(
+                    "complexity_safeguard", f"The force rule changed the hardest-level choice. {floor}", (effects.force.id,),
+                )
+        elif effects.prefer is not None:
+            adjusted, boosted = self._apply_preference(ranked, levels[0], effects)
+            if boosted and _top_model_changes(adjusted, levels):
+                return Reason(
+                    "complexity_safeguard",
+                    f"The preference rule favored different models across plausible levels. {floor}",
+                    (effects.prefer.id,),
+                )
+        return None
+
     def _apply_uncertainty_floor(
         self,
         ranked: list[CandidateDecision],
         candidates: dict[str, CandidateDecision],
         primary: ComplexityLevel,
         hardest: ComplexityLevel,
-        reasons: list[Reason],
     ) -> tuple[list[CandidateDecision], ComplexityLevel]:
         floor = self._policy.uncertain_quality_floor
-        reasons.append(Reason(
-            "complexity_safeguard",
-            f"The top model changed across plausible levels. Required quality of {floor:.2f} at {hardest.value} complexity.",
-        ))
         remaining = []
         for candidate in ranked:
             rejected = _quality_rejections(candidate, (hardest,), floor)
@@ -219,15 +260,61 @@ class ModelRouter:
         return remaining, primary
 
     @staticmethod
+    def _apply_force(
+        ranked: list[CandidateDecision],
+        candidates: dict[str, CandidateDecision],
+        effects: RuleEffects,
+        reasons: list[Reason],
+    ) -> list[CandidateDecision]:
+        rule = effects.force
+        assert rule is not None and isinstance(rule.action, ForceModel)
+        forced_id = rule.action.model_id
+        for model_id, candidate in candidates.items():
+            if model_id != forced_id:
+                rejection = Reason("other_model_forced", f"The rule requires {forced_id}.", (rule.id,))
+                candidates[model_id] = replace(candidate, reasons=(*candidate.reasons, rejection))
+
+        remaining = [candidate for candidate in ranked if candidate.model_id == forced_id]
+        if forced_id not in candidates:
+            reasons.append(Reason(
+                "forced_model_missing", f"The required model {forced_id} is missing from the catalog.", (rule.id,),
+            ))
+        elif not remaining:
+            reasons.append(Reason(
+                "forced_model_ineligible", f"The required model {forced_id} fails a routing requirement.", (rule.id,),
+            ))
+        return remaining
+
+    @staticmethod
+    def _apply_preference(
+        ranked: list[CandidateDecision], level: ComplexityLevel, effects: RuleEffects
+    ) -> tuple[list[CandidateDecision], bool]:
+        rule = effects.prefer
+        assert rule is not None and isinstance(rule.action, PreferModel)
+        model_id, boost = rule.action.model_id, rule.action.boost
+        for index, candidate in enumerate(ranked):
+            if candidate.model_id == model_id:
+                adjusted = ranked.copy()
+                adjusted[index] = replace(candidate, scores={
+                    difficulty: replace(score, total=score.total + boost, preference_boost=boost)
+                    for difficulty, score in candidate.scores.items()
+                })
+                return _rank(adjusted, level), True
+        return ranked, False
+
+    @staticmethod
     def _explain_ranking(
         ranked: list[CandidateDecision],
         candidates: dict[str, CandidateDecision],
         level: ComplexityLevel,
+        effects: RuleEffects,
     ) -> None:
         best_score = ranked[0].scores[level].total
         for rank, candidate in enumerate(ranked, start=1):
             score = candidate.scores[level].total
-            if rank == 1:
+            if rank == 1 and effects.force is not None:
+                outcome = Reason("forced_by_rule", "Selected the required model after eligibility checks.", (effects.force.id,))
+            elif rank == 1:
                 outcome = Reason("top_rank", f"Ranked first at {level.value} complexity with a weighted score of {score:.4f}.")
             elif round(score, 12) == round(best_score, 12):
                 outcome = Reason("tie_break", f"Tied on weighted score and placed #{rank} by the tie-break rules.")
@@ -236,6 +323,8 @@ class ModelRouter:
             other = ()
             if candidate.scores[level].expected_quality.source == "unknown":
                 other = (Reason("unknown_quality_prior", "Used the configured ranking score for unknown quality."),)
+            if candidate.scores[level].preference_boost and effects.prefer is not None:
+                other += (Reason("preferred_by_rule", "Applied the saved preference boost.", (effects.prefer.id,)),)
             candidates[candidate.model_id] = replace(
                 candidate, status="selected" if rank == 1 else "fallback", rank=rank, reasons=(outcome, *other)
             )

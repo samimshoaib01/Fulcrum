@@ -140,3 +140,102 @@ def test_preview_uses_configured_scoring_reference_points(settings):
     selected = next(item for item in decision["candidates"] if item["status"] == "selected")
     assert selected["scores"]["easy"]["speed"] == pytest.approx(0.99)
     assert "post" in schema.json()["paths"]["/routing/preview"]
+
+
+_FORCE_CODING = {
+    "id": "force-coding",
+    "when": {"task_type": "coding"},
+    "action": {"type": "force_model", "model_id": "mock:fast"},
+}
+_CODING_PROMPT = "Debug this Python function and add a regression test."
+
+
+def test_saved_rule_sets_persist_across_app_lifetimes_and_replace_in_order(settings):
+    with TestClient(create_app(settings)) as client:
+        response = client.post("/routing/rule-sets", json={"rules": [_FORCE_CODING]})
+        assert response.status_code == 201, response.text
+        rule_set_id = response.json()["id"]
+        other = client.post("/routing/rule-sets", json={"rules": []}).json()["id"]
+        assert other != rule_set_id
+
+    with TestClient(create_app(settings)) as client:
+        stored = client.get(f"/routing/rule-sets/{rule_set_id}")
+        assert stored.status_code == 200
+        assert stored.json()["rules"][0]["id"] == "force-coding"
+
+        body = {"prompt": _CODING_PROMPT, "rule_set_id": rule_set_id, "input_tokens": 180}
+        response = client.post("/routing/preview", json=body)
+        assert response.status_code == 200, response.text
+        preview = response.json()
+        assert preview["rule_set_id"] == rule_set_id
+        assert preview["decision"]["selected_model_id"] == "mock:fast"
+        assert preview["decision"]["fallback_model_ids"] == []
+        assert preview["decision"]["rule_trace"][0]["rule_id"] == "force-coding"
+
+        replacement = [
+            {"id": "force-reasoning", "action": {"type": "force_model", "model_id": "mock:reasoning"}},
+            _FORCE_CODING,
+        ]
+        updated = client.put(f"/routing/rule-sets/{rule_set_id}", json={"rules": replacement})
+        assert updated.status_code == 200, updated.text
+        assert [rule["id"] for rule in updated.json()["rules"]] == ["force-reasoning", "force-coding"]
+        revised = client.post("/routing/preview", json=body).json()["decision"]
+        assert revised["selected_model_id"] == "mock:reasoning"
+        assert [trace["status"] for trace in revised["rule_trace"]] == ["applied", "skipped"]
+        assert client.get(f"/routing/rule-sets/{other}").json()["rules"] == []
+
+        client.put(f"/routing/rule-sets/{rule_set_id}", json={"rules": []}).raise_for_status()
+        assert client.post("/routing/preview", json=body).json()["decision"]["rule_trace"] == []
+
+
+def test_saved_force_with_missing_capabilities_returns_explained_no_match(settings):
+    with TestClient(create_app(settings)) as client:
+        saved = client.post("/routing/rule-sets", json={"rules": [_FORCE_CODING]}).json()
+        response = client.post("/routing/preview", json={
+            "prompt": _CODING_PROMPT,
+            "rule_set_id": saved["id"],
+            "required_capabilities": ["structured_output"],
+        })
+
+    assert response.status_code == 200, response.text
+    decision = response.json()["decision"]
+    assert decision["status"] == "no_eligible_models"
+    assert decision["fallback_model_ids"] == []
+    assert decision["reasons"][0]["rule_ids"] == ["force-coding"]
+
+
+@pytest.mark.parametrize("rules", [
+    [_FORCE_CODING, _FORCE_CODING],
+    [{"id": "force-unknown", "action": {"type": "force_model", "model_id": "mock:unknown"}}],
+    [{"id": "invalid-cap", "action": {"type": "max_cost", "max_cost_usd": "-1"}}],
+    [{"id": "invalid-condition", "when": {"complexity": "extreme"},
+      "action": {"type": "force_model", "model_id": "mock:fast"}}],
+    [{"id": "invalid-boost", "action": {"type": "prefer_model", "model_id": "mock:fast", "boost": 2}}],
+])
+def test_rule_set_rejects_invalid_rules(settings, rules):
+    with TestClient(create_app(settings)) as client:
+        assert client.post("/routing/rule-sets", json={"rules": rules}).status_code == 422
+
+
+def test_unknown_rule_set_returns_404_without_routing(settings):
+    rule_set_id = "52251401-4083-4cc1-9874-8702a54b6abc"
+    with TestClient(create_app(settings)) as client:
+        assert client.get(f"/routing/rule-sets/{rule_set_id}").status_code == 404
+        assert client.put(f"/routing/rule-sets/{rule_set_id}", json={"rules": []}).status_code == 404
+        response = client.post("/routing/preview", json={"prompt": _CODING_PROMPT, "rule_set_id": rule_set_id})
+
+    assert response.status_code == 404
+    assert "decision" not in response.json()
+
+
+def test_rule_database_failure_returns_503_without_ignoring_requested_rules(settings, tmp_path):
+    settings = settings.model_copy(update={"database_url": f"sqlite:///{tmp_path / 'missing' / 'routing.db'}"})
+    with TestClient(create_app(settings)) as client:
+        assert client.post("/routing/rule-sets", json={"rules": [_FORCE_CODING]}).status_code == 503
+        response = client.post("/routing/preview", json={
+            "prompt": _CODING_PROMPT,
+            "rule_set_id": "52251401-4083-4cc1-9874-8702a54b6abc",
+        })
+
+    assert response.status_code == 503
+    assert "decision" not in response.json()

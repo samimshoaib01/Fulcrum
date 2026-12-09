@@ -6,6 +6,7 @@ import pytest
 from fulcrum.model_catalog import MeasuredValue, ModelCatalog, ModelMeasurements, Provider
 from fulcrum.prompt_analysis import Capability, ComplexityLevel, HeuristicPromptAnalyzer
 from fulcrum.routing import ModelRouter, Preference, RoutingOptions
+from fulcrum.routing.rules import RoutingRules
 
 
 _MEDIUM = ComplexityLevel.MEDIUM
@@ -234,3 +235,201 @@ def test_adding_a_model_does_not_rescale_existing_scores(profiles, analysis):
     assert updated["mock:a"].scores == original["mock:a"].scores
     assert updated["mock:b"].scores == original["mock:b"].scores
     assert updated["mock:new"].scores[_MEDIUM].speed == 0
+
+
+def _rules(*rules):
+    return RoutingRules.model_validate({"rules": rules})
+
+
+def _model_rule(rule_id, action, model_id, *, when=None, **options):
+    return {
+        "id": rule_id,
+        "when": when or {},
+        "action": {"type": action, "model_id": model_id, **options},
+    }
+
+
+def test_matching_preference_boosts_weighted_score_and_preserves_fallbacks(profiles, analysis):
+    router = _router(profiles)
+    options = RoutingOptions(expected_output_tokens=500)
+    baseline = router.route(analysis, 1000, options)
+    rules = _rules(
+        _model_rule("writing-only", "prefer_model", "mock:c", when={"task_type": "writing"}),
+        _model_rule("coding", "prefer_model", "mock:a", when={"task_type": "coding"}),
+        _model_rule("later", "prefer_model", "mock:c"),
+    )
+
+    result = router.route(analysis, 1000, options, rules=rules)
+
+    assert baseline.selected_model_id == "mock:b"
+    assert result.selected_model_id == "mock:a"
+    assert result.fallback_model_ids == ("mock:b", "mock:c")
+    selected = _by_id(result)["mock:a"]
+    assert selected.scores[_MEDIUM].preference_boost == 0.10
+    assert selected.scores[_MEDIUM].total == pytest.approx(
+        _by_id(baseline)["mock:a"].scores[_MEDIUM].total + 0.10
+    )
+    assert selected.reasons[-1].code == "preferred_by_rule"
+    assert selected.reasons[-1].rule_ids == ("coding",)
+    assert [(item.rule_id, item.status) for item in result.rule_trace] == [
+        ("coding", "applied"), ("later", "skipped"),
+    ]
+
+
+def test_force_selects_only_the_required_model_and_takes_priority_over_preferences(profiles, analysis):
+    rules = _rules(
+        _model_rule("prefer-a", "prefer_model", "mock:a"),
+        _model_rule("force-c", "force_model", "mock:c"),
+        _model_rule("force-b-later", "force_model", "mock:b"),
+    )
+
+    result = _router(profiles).route(analysis, 1000, RoutingOptions(preference=Preference.COST), rules=rules)
+
+    assert result.selected_model_id == "mock:c"
+    assert result.fallback_model_ids == ()
+    assert _by_id(result)["mock:c"].reasons[0].code == "forced_by_rule"
+    assert _by_id(result)["mock:a"].reasons[-1].rule_ids == ("force-c",)
+    assert [(item.rule_id, item.status) for item in result.rule_trace] == [
+        ("prefer-a", "skipped"), ("force-c", "applied"), ("force-b-later", "skipped"),
+    ]
+
+
+def test_an_ineligible_forced_model_leaves_no_fallback(profiles, analysis):
+    profiles["mock:b"]["capabilities"] = ["vision"]
+    result = _router(profiles).route(
+        analysis,
+        1000,
+        RoutingOptions(required_capabilities={Capability.VISION}),
+        rules=_rules(_model_rule("force-a", "force_model", "mock:a")),
+    )
+
+    assert result.status == "no_eligible_models"
+    assert result.selected_model_id is None
+    assert result.fallback_model_ids == ()
+    assert result.reasons[0].code == "forced_model_ineligible"
+    assert result.reasons[0].rule_ids == ("force-a",)
+    assert _by_id(result)["mock:a"].reasons[0].code == "missing_capabilities"
+    assert _by_id(result)["mock:b"].reasons[-1].code == "other_model_forced"
+
+
+def test_exclusions_and_cost_caps_still_apply_to_a_forced_model(profiles, analysis):
+    rules = _rules(
+        _model_rule("force-a", "force_model", "mock:a"),
+        _model_rule("excluded-a", "exclude_model", "mock:a"),
+        {"id": "cap", "action": {"type": "max_cost", "max_cost_usd": "0.0001"}},
+    )
+
+    result = _router(profiles).route(analysis, 1000, rules=rules)
+
+    assert result.status == "no_eligible_models"
+    assert result.fallback_model_ids == ()
+    reasons = _by_id(result)["mock:a"].reasons
+    assert [(reason.code, reason.rule_ids) for reason in reasons] == [
+        ("excluded_by_rule", ("excluded-a",)), ("budget_exceeded", ("cap",)),
+    ]
+
+
+def test_excluded_preferred_model_cannot_enter_the_fallback_order(profiles, analysis):
+    rules = _rules(
+        _model_rule("prefer", "prefer_model", "mock:c"),
+        _model_rule("exclude", "exclude_model", "mock:c"),
+    )
+
+    result = _router(profiles).route(analysis, 1000, rules=rules)
+
+    assert "mock:c" not in (result.selected_model_id, *result.fallback_model_ids)
+    assert result.rule_trace[0].status == "skipped"
+    assert _by_id(result)["mock:c"].reasons[0].rule_ids == ("exclude",)
+
+
+def test_lowest_cost_cap_wins_and_trace_names_the_binding_rule(profiles, analysis):
+    rules = _rules(
+        {"id": "loose", "action": {"type": "max_cost", "max_cost_usd": "0.0030"}},
+        {"id": "tight", "action": {"type": "max_cost", "max_cost_usd": "0.0010"}},
+    )
+    result = _router(profiles).route(
+        analysis, 1000, RoutingOptions(max_cost_usd="0.0025", max_output_tokens=500), rules=rules,
+    )
+
+    assert result.max_cost_usd == Decimal("0.0025")
+    assert result.effective_max_cost_usd == Decimal("0.0010")
+    assert result.selected_model_id == "mock:a"
+    assert _by_id(result)["mock:b"].reasons[0].rule_ids == ("tight",)
+    assert [trace.status for trace in result.rule_trace] == ["skipped", "applied"]
+
+    stricter = _router(profiles).route(
+        analysis, 1000, RoutingOptions(max_cost_usd="0.0001"), rules=rules,
+    )
+    assert stricter.status == "no_eligible_models"
+    assert all(trace.status == "skipped" for trace in stricter.rule_trace)
+    assert stricter.effective_max_cost_usd == Decimal("0.0001")
+
+
+def test_easy_only_rule_waits_until_easy_is_the_only_plausible_level(profiles, analysis):
+    easy = ComplexityLevel.EASY
+    rules = _rules(
+        {"id": "easy-cap", "when": {"complexity": "easy"},
+         "action": {"type": "max_cost", "max_cost_usd": "0.0001"}},
+    )
+    router = _router(profiles)
+    ambiguous = replace(analysis, complexity_level=easy, plausible_complexity_levels=(easy, _MEDIUM))
+    certain = replace(ambiguous, plausible_complexity_levels=(easy,))
+
+    assert router.route(ambiguous, 1000, rules=rules).rule_trace == ()
+    result = router.route(certain, 1000, rules=rules)
+    assert result.status == "no_eligible_models"
+    assert result.rule_trace[0].rule_id == "easy-cap"
+
+
+def test_force_and_boost_cannot_bypass_the_complexity_safeguard(profiles, analysis):
+    router = _router(profiles)
+    ambiguous = replace(analysis, plausible_complexity_levels=(_MEDIUM, _HARD))
+    options = RoutingOptions(preference=Preference.COST, expected_output_tokens=500)
+    forced = router.route(ambiguous, 1000, options, rules=_rules(
+        _model_rule("force-weak-model", "force_model", "mock:a"),
+    ))
+    preferred = router.route(ambiguous, 1000, options, rules=_rules(
+        _model_rule("prefer-weak-model", "prefer_model", "mock:a", boost=1.0),
+    ))
+
+    assert forced.status == "no_eligible_models"
+    assert forced.fallback_model_ids == ()
+    assert _by_id(forced)["mock:a"].reasons[0].code == "quality_below_minimum"
+    assert preferred.selected_model_id == "mock:b"
+    assert preferred.rule_trace[0].status == "skipped"
+
+
+def test_force_rule_pointing_to_a_removed_model_fails_closed(profiles, analysis):
+    result = _router(profiles).route(
+        analysis, 1000, rules=_rules(_model_rule("removed-model", "force_model", "mock:removed")),
+    )
+
+    assert result.status == "no_eligible_models"
+    assert result.reasons[0].code == "forced_model_missing"
+    assert result.reasons[0].rule_ids == ("removed-model",)
+    assert all(model.reasons[-1].code == "other_model_forced" for model in result.candidates)
+
+
+def test_rules_cannot_create_a_risky_choice_when_the_unadjusted_winner_is_stable(profiles, analysis):
+    ambiguous = replace(analysis, plausible_complexity_levels=(_MEDIUM, _HARD))
+    options = RoutingOptions(expected_output_tokens=500)
+    router = _router(profiles)
+    baseline = router.route(ambiguous, 1000, options)
+    assert baseline.selected_model_id == "mock:b"
+    assert baseline.reasons == ()
+
+    preferred = router.route(ambiguous, 1000, options, rules=_rules(
+        _model_rule("boost", "prefer_model", "mock:a"),
+    ))
+    forced = router.route(ambiguous, 1000, options, rules=_rules(
+        _model_rule("force", "force_model", "mock:a"),
+    ))
+
+    assert preferred.selected_model_id == "mock:b"
+    assert preferred.rule_trace[0].status == "skipped"
+    assert forced.status == "no_eligible_models"
+    for decision in (preferred, forced):
+        assert decision.reasons[0].code == "complexity_safeguard"
+        assert _by_id(decision)["mock:a"].reasons[0].code == "quality_below_minimum"
+    assert preferred.reasons[0].rule_ids == ("boost",)
+    assert forced.reasons[0].rule_ids == ("force",)

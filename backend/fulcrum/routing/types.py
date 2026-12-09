@@ -9,6 +9,8 @@ from fulcrum.model_catalog import Provider
 from fulcrum.model_catalog.catalog import PerformanceValue
 from fulcrum.prompt_analysis import Capability, ComplexityLevel
 
+from .rules import RuleTrace
+
 
 class Preference(StrEnum):
     COST = "cost"
@@ -61,6 +63,7 @@ class Weights:
 class Reason:
     code: str
     message: str
+    rule_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,7 @@ class Score:
     total: float
     p95_latency_ms: PerformanceValue
     expected_quality: PerformanceValue
+    preference_boost: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -104,3 +108,5 @@ class RoutingDecision:
     max_output_tokens: int
     max_cost_usd: Decimal | None
     min_quality: float | None
+    effective_max_cost_usd: Decimal | None = None
+    rule_trace: tuple[RuleTrace, ...] = ()
