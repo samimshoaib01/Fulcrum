@@ -2,7 +2,7 @@ import { createContext, useContext } from "react";
 import type { request } from "./api";
 
 export type Role = "owner" | "admin" | "member" | "viewer";
-export type Workspace = { id: string; name: string; role: Role };
+export type Workspace = { id: string; name: string; role: Role; demo?: boolean };
 
 type WorkspaceApi = {
   workspace: Workspace;

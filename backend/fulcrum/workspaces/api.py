@@ -6,7 +6,9 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, StringConstraints
 
 from fulcrum.execution.limits import RateLimitExceeded, RateLimiterUnavailable
+from fulcrum.rate_limits import DemoOperation
 
+from .demo import DEMO_AGE
 from .keys import IssuedKey, KeyConflict, KeyScope, KeyStore, KeySummary
 from .store import AccessStore, LoginBusy, MembershipRole, Role, SESSION_AGE, Workspace
 
@@ -55,9 +57,11 @@ def workspace_access(request: Request, workspace_id: UUID) -> None:
     authorization = request.headers.get("Authorization")
     if authorization is not None:
         scheme, _, secret = authorization.partition(" ")
-        key = _keys(request).authenticate(secret) if scheme.lower() == "bearer" else None
+        demo_expired = request.app.state.demo_store.expired(workspace) if scheme.lower() == "bearer" else None
+        key = _keys(request).authenticate(secret) if scheme.lower() == "bearer" and not demo_expired else None
         if key is None:
             raise HTTPException(401, "Invalid workspace API key.", headers={"WWW-Authenticate": "Bearer"})
+        request.state.demo = demo_expired is not None
         request.state.api_key = key
         request.state.role = None
         request.state.caller = f"key:{key.id}"
@@ -68,6 +72,10 @@ def workspace_access(request: Request, workspace_id: UUID) -> None:
     role = _access(request).role(user_id, workspace)
     if role is None:
         raise HTTPException(404, "Workspace was not found.")
+    demo_expired = request.app.state.demo_store.expired(workspace)
+    if demo_expired:
+        raise HTTPException(401, "This demo workspace has expired.")
+    request.state.demo = demo_expired is not None
     request.state.role = role
     request.state.user_id = user_id
     request.state.caller = f"user:{user_id}"
@@ -94,12 +102,37 @@ async def _charge_request(request: Request, *, dashboard: bool) -> None:
         raise HTTPException(503, "Rate limiting is temporarily unavailable.") from error
 
 
+async def _charge_demo(request: Request, operation: DemoOperation) -> None:
+    limiter = request.app.state.rate_limiter
+    if limiter is None:
+        raise HTTPException(503, "The live demo is temporarily unavailable.")
+    try:
+        await limiter.admit_demo(operation)
+    except RateLimitExceeded as error:
+        raise HTTPException(429, f"The live demo {operation} limit was reached. Try again later.",
+                            headers={"Retry-After": str(error.retry_after or 1)}) from error
+    except RateLimiterUnavailable as error:
+        raise HTTPException(503, "The live demo is temporarily unavailable.") from error
+
+
 async def charge_generation_request(request: Request) -> None:
     await _charge_request(request, dashboard=False)
+    if getattr(request.state, "demo", False):
+        await _charge_demo(request, "generation")
 
 
 async def charge_dashboard_request(request: Request) -> None:
     await _charge_request(request, dashboard=True)
+
+
+async def charge_demo_management(request: Request) -> None:
+    if getattr(request.state, "demo", False):
+        await charge_dashboard_request(request)
+
+
+async def charge_demo_benchmark(request: Request) -> None:
+    if getattr(request.state, "demo", False):
+        await _charge_demo(request, "benchmark upload")
 
 
 def require_session(request: Request, _: Annotated[None, Depends(workspace_access)]) -> None:
@@ -163,11 +196,35 @@ async def login(body: Credentials, request: Request, response: Response) -> None
     previous = request.cookies.get(COOKIE)
     if previous:
         await run_in_threadpool(store.end_session, previous)
+    _set_session_cookie(request, response, token, int(SESSION_AGE.total_seconds()))
+
+
+def _set_session_cookie(request: Request, response: Response, token: str, max_age: int) -> None:
     response.set_cookie(
         COOKIE, token, httponly=True, secure=request.app.state.session_secure_cookie, samesite="strict",
-        max_age=int(SESSION_AGE.total_seconds()),
+        max_age=max_age,
     )
     response.headers["Cache-Control"] = "no-store"
+
+
+@api.get("/demo")
+def demo_availability(request: Request, response: Response) -> dict[str, bool]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"enabled": request.app.state.demo_enabled}
+
+
+@api.post("/demo", status_code=201)
+async def start_demo(request: Request, response: Response) -> Workspace:
+    _check_csrf(request)
+    if not request.app.state.demo_enabled:
+        raise HTTPException(404, "The live demo is disabled.")
+    previous = request.cookies.get(COOKIE)
+    if previous and len(previous) == 43 and await run_in_threadpool(_access(request).session_user, previous):
+        raise HTTPException(409, "Sign out before starting a live demo.")
+    await _charge_demo(request, "sign-in")
+    workspace, token = await run_in_threadpool(request.app.state.demo_store.start)
+    _set_session_cookie(request, response, token, int(DEMO_AGE.total_seconds()))
+    return workspace
 
 
 @api.post("/logout", status_code=204)
@@ -189,15 +246,18 @@ def list_workspaces(request: Request, response: Response) -> list[Workspace]:
 @api.post("/workspaces", status_code=201)
 def create_workspace(body: WorkspaceName, request: Request) -> Workspace:
     _check_csrf(request)
-    return _access(request).create_workspace(body.name, _user(request))
+    user_id = _user(request)
+    if request.app.state.demo_store.owns_demo(user_id):
+        raise HTTPException(403, "The live demo includes one workspace.")
+    return _access(request).create_workspace(body.name, user_id)
 
 
-@members_api.get("", dependencies=[Depends(require_owner)])
+@members_api.get("", dependencies=[Depends(require_owner), Depends(charge_demo_management)])
 def list_members(request: Request) -> list[dict]:
     return _access(request).list_members(request.state.workspace_id)
 
 
-@members_api.put("", status_code=204, dependencies=[Depends(require_owner)])
+@members_api.put("", status_code=204, dependencies=[Depends(require_owner), Depends(charge_demo_management)])
 def set_member(body: MemberUpdate, request: Request) -> None:
     if not _access(request).set_member(request.state.workspace_id, request.state.user_id, body.username, body.role):
         raise HTTPException(404, "Eligible workspace member was not found.")
@@ -216,17 +276,17 @@ def _keys(request: Request) -> KeyStore:
     return KeyStore(request.app.state.database_engine, request.state.workspace_id)
 
 
-@keys_api.get("", dependencies=[Depends(require_admin)])
+@keys_api.get("", dependencies=[Depends(require_admin), Depends(charge_demo_management)])
 def list_keys(request: Request) -> list[KeySummary]:
     return _keys(request).list()
 
 
-@keys_api.post("", status_code=201, dependencies=[Depends(require_admin)])
+@keys_api.post("", status_code=201, dependencies=[Depends(require_admin), Depends(charge_demo_management)])
 def create_key(body: KeyCreate, request: Request) -> IssuedKey:
     return _keys(request).create(body.name, body.scopes)
 
 
-@keys_api.post("/{key_id}/rotate", dependencies=[Depends(require_admin)])
+@keys_api.post("/{key_id}/rotate", dependencies=[Depends(require_admin), Depends(charge_demo_management)])
 def rotate_key(key_id: UUID, body: KeyRotation, request: Request) -> IssuedKey:
     try:
         result = _keys(request).rotate(key_id, body.version)

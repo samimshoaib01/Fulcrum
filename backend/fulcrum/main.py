@@ -45,6 +45,7 @@ from fulcrum.storage.routing_rules import RoutingRuleStore
 from fulcrum.workspaces.api import (
     api as auth_api, bind_stores, charge_dashboard_request, keys_api, members_api, require_session,
 )
+from fulcrum.workspaces.demo import DemoStore
 from fulcrum.workspaces.store import AccessStore
 from fulcrum.workspaces.migration import SCHEMA_REVISION
 
@@ -69,6 +70,8 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
         engine = make_engine(active_settings.database_url)
         app.state.database_engine = engine
         app.state.access_store = AccessStore(engine)
+        app.state.demo_store = DemoStore(engine)
+        app.state.demo_enabled = active_settings.demo_enabled
         app.state.session_secure_cookie = active_settings.session_secure_cookie
         app.state.deployment_hardened = active_settings.deployment_hardened
         app.state.dashboard_dist_dir = active_settings.dashboard_dist_dir

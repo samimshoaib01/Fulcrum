@@ -2,7 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import SQLAlchemyError
-from fulcrum.workspaces.api import require_admin
+from fulcrum.workspaces.api import charge_demo_benchmark, require_admin
 
 from .reports import BenchmarkReport, BenchmarkRun, SavedBenchmark
 
@@ -18,8 +18,10 @@ def list_runs(request: Request) -> list[BenchmarkRun]:
         raise HTTPException(503, "Benchmark history is unavailable.") from error
 
 
-@api.post("", status_code=201, dependencies=[Depends(require_admin)])
+@api.post("", status_code=201, dependencies=[Depends(require_admin), Depends(charge_demo_benchmark)])
 def save_report(body: BenchmarkReport, request: Request) -> SavedBenchmark:
+    if getattr(request.state, "demo", False) and len(body.model_dump_json().encode()) > 512 * 1024:
+        raise HTTPException(413, "Live demo benchmark reports must be 512 KiB or smaller.")
     try:
         return request.state.workspace.benchmark_store.save(body)
     except SQLAlchemyError as error:

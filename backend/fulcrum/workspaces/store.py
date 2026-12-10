@@ -28,6 +28,7 @@ class Workspace(BaseModel):
     id: str
     name: str
     role: Role
+    demo: bool = False
 
 
 metadata = MetaData()
@@ -55,9 +56,18 @@ sessions = Table(
     Column("user_id", ForeignKey(users.c.id), nullable=False),
     Column("expires_at", DateTime(timezone=True), nullable=False),
 )
+demo_workspaces = Table(
+    "fulcrum_demo_workspaces", metadata,
+    Column("workspace_id", ForeignKey(workspaces.c.id), primary_key=True),
+    Column("owner_id", ForeignKey(users.c.id), unique=True, nullable=False),
+    Column("sample_member_id", ForeignKey(users.c.id), unique=True, nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+)
+Index("ix_demo_workspaces_expiry", demo_workspaces.c.expires_at)
 Index("ix_workspace_memberships_user", memberships.c.user_id)
 Index("ix_sessions_expiry", sessions.c.expires_at)
 SESSION_AGE = timedelta(hours=12)
+PASSWORD_DISABLED = "!"
 
 
 class LoginBusy(Exception):
@@ -79,6 +89,8 @@ class AccessStore:
 
     def create_user(self, username: str, password: str, *, own_workspace: str | None = None) -> str:
         username = username.strip().lower()
+        if username.startswith(("demo-owner-", "demo-member-")):
+            raise ValueError("This username is reserved for the live demo.")
         if not 1 <= len(username) <= 64 or not 12 <= len(password) <= 256:
             raise ValueError("Use a username of 1 to 64 characters and a password of 12 to 256 characters.")
         salt = token_bytes(16)
@@ -111,6 +123,9 @@ class AccessStore:
     def start_session(self, username: str, password: str) -> str | None:
         with self._engine.connect() as connection:
             user = connection.execute(select(users).where(users.c.username == username.strip().lower())).first()
+        # Demo identities have no password. Retain the same verification work on failed sign-ins.
+        if user is not None and user.password_hash == PASSWORD_DISABLED:
+            user = None
         salt, expected = user.password_hash.split(":") if user else ("00" * 16, "00" * 64)
         # Bound the memory used to verify passwords even if many sign-in attempts arrive together.
         if not self._password_checks.acquire(blocking=False):
@@ -132,7 +147,13 @@ class AccessStore:
 
     def end_session(self, token: str) -> None:
         with self._engine.begin() as connection:
-            connection.execute(sessions.delete().where(sessions.c.digest == _token_digest(token)))
+            digest = _token_digest(token)
+            now = datetime.now(timezone.utc)
+            user = select(sessions.c.user_id).where(sessions.c.digest == digest).scalar_subquery()
+            connection.execute(demo_workspaces.update().where(
+                demo_workspaces.c.owner_id == user, demo_workspaces.c.expires_at > now,
+            ).values(expires_at=now))
+            connection.execute(sessions.delete().where(sessions.c.digest == digest))
 
     def session_user(self, token: str) -> str | None:
         with self._engine.connect() as connection:
@@ -142,7 +163,10 @@ class AccessStore:
 
     def list_workspaces(self, user_id: str) -> list[Workspace]:
         with self._engine.connect() as connection:
-            query = select(workspaces.c.id, workspaces.c.name, memberships.c.role).join(memberships).where(
+            query = select(
+                workspaces.c.id, workspaces.c.name, memberships.c.role,
+                demo_workspaces.c.workspace_id.is_not(None).label("demo"),
+            ).select_from(workspaces.join(memberships).outerjoin(demo_workspaces)).where(
                 memberships.c.user_id == user_id,
             ).order_by(workspaces.c.name, workspaces.c.id)
             return [Workspace.model_validate(row) for row in connection.execute(query).mappings()]
@@ -171,7 +195,11 @@ class AccessStore:
             ).values(role=memberships.c.role))
             if not owner.rowcount:
                 return False
-            target_id = connection.scalar(select(users.c.id).where(users.c.username == username.strip().lower()))
+            sample = connection.scalar(select(demo_workspaces.c.sample_member_id).where(
+                demo_workspaces.c.workspace_id == workspace_id,
+            ))
+            eligible = users.c.id == sample if sample else users.c.password_hash != PASSWORD_DISABLED
+            target_id = connection.scalar(select(users.c.id).where(eligible, users.c.username == username.strip().lower()))
             if target_id is None or target_id == actor_id:
                 return False
             criteria = (memberships.c.workspace_id == workspace_id, memberships.c.user_id == target_id)

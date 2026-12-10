@@ -108,9 +108,9 @@ function Dashboard({ workspaces, update, signOut }: {
           <label>Workspace<select value={workspace.id} onChange={(event) => switchWorkspace(event.target.value)}>
             {workspaces.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
           </select></label>
-          <button className="request-button secondary" type="button" onClick={() => setCreating(!creating)}>
+          {!workspace.demo && <button className="request-button secondary" type="button" onClick={() => setCreating(!creating)}>
             {creating ? "Cancel" : "New workspace"}
-          </button>
+          </button>}
         </div>
         <nav aria-label="Workspace">
           {visiblePages.map((page) => <a key={page.id} href={`#${page.id}`}

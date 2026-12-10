@@ -5,10 +5,10 @@ from fulcrum.storage import benchmarks, billing, experiments, model_performance,
 from fulcrum.storage.workspace import LEGACY_WORKSPACE_ID, workspace_metadata
 
 from .keys import keys
-from .store import metadata, workspaces
+from .store import demo_workspaces, metadata, workspaces
 
 
-SCHEMA_REVISION = 3
+SCHEMA_REVISION = 4
 
 
 _revisions = Table(
@@ -73,7 +73,7 @@ def migrate(engine: Engine) -> None:
         _revisions.create(connection, checkfirst=True)
         applied = set(connection.scalars(select(_revisions.c.version)))
         if 1 not in applied:
-            metadata.create_all(connection, tables=[table for table in metadata.sorted_tables if table is not keys])
+            metadata.create_all(connection, tables=[table for table in metadata.sorted_tables if table not in (keys, demo_workspaces)])
             connection.execute(insert(workspaces).values(id=LEGACY_WORKSPACE_ID, name="Default workspace"))
             _migrate_workspace_tables(connection)
             connection.execute(insert(_revisions).values(version=1))
@@ -87,3 +87,6 @@ def migrate(engine: Engine) -> None:
             if connection.dialect.name == "postgresql":
                 connection.execute(text("ALTER TABLE fulcrum_users ALTER COLUMN password_hash TYPE TEXT"))
             connection.execute(insert(_revisions).values(version=3))
+        if 4 not in applied:
+            demo_workspaces.create(connection)
+            connection.execute(insert(_revisions).values(version=4))

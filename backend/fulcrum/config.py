@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     redis_url: SecretStr | None = None
     otel_enabled: bool = False
     deployment_hardened: bool = False
+    demo_enabled: bool = False
     dashboard_dist_dir: Path | None = None
     free_models_only: bool = False
     rate_limit_namespace: str = Field(default="fulcrum:quota", pattern=r"^[a-zA-Z0-9:_-]{1,100}$")
@@ -108,6 +109,15 @@ class Settings(BaseSettings):
             or "openrouter" in self.routing_available_providers and not self.openrouter_free_tier
         ):
             raise ValueError("Free-only deployments require the bundled Gemini, Groq, and OpenRouter free presets")
+        if self.demo_enabled and (
+            self.redis_url is None or not (
+                self.free_models_only or (
+                    not self.deployment_hardened and self.routing_available_providers == {"mock"}
+                    and self.model_catalog_path is None
+                )
+            )
+        ):
+            raise ValueError("The public demo requires Redis and a free-only or local mock model catalog")
         if self.deployment_hardened and (
             not self.session_secure_cookie or self.redis_url is None
             or make_url(self.database_url).get_backend_name() != "postgresql"

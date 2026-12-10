@@ -33,3 +33,13 @@ for path in /docs /redoc /openapi.json /metrics; do
     test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$url$path")" = 404
 done
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$url/auth/workspaces")" = 401
+curl --fail --silent "$url/auth/demo" | grep -F '"enabled":true'
+demo_headers=$(mktemp)
+curl --fail --silent --header 'X-Fulcrum-Request: 1' --dump-header "$demo_headers" --request POST "$url/auth/demo" \
+    | grep -F '"role":"owner","demo":true'
+demo_cookie=$(sed -n 's/^[Ss]et-[Cc]ookie: \(fulcrum_session=[^;]*\).*/\1/p' "$demo_headers")
+rm -f "$demo_headers"
+test -n "$demo_cookie"
+curl --fail --silent --header "Cookie: $demo_cookie" "$url/auth/workspaces" | grep -F '"role":"owner","demo":true'
+curl --fail --silent --header "Cookie: $demo_cookie" --header 'X-Fulcrum-Request: 1' \
+    --request POST "$url/auth/logout" >/dev/null

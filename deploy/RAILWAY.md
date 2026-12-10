@@ -73,3 +73,23 @@ Redis checks rolling 60-second and rolling 24-hour request caps before dispatch 
 Export any benchmark or request data you want from the dashboard. Use the PostgreSQL SSH tunnel and `pg_dump` to back up the dedicated `fulcrum` database if needed. Then remove the active **Fulcrum** deployment from its Deployments tab or run `railway down --service Fulcrum` in the linked project. Stop PostgreSQL and Redis separately only if they are dedicated to this trial run and you have backed up what you need. Running databases and retained volumes can continue to consume credits.
 
 [Remove a Railway deployment](https://docs.railway.com/deployments/deployment-actions) · [Railway CLI down](https://docs.railway.com/cli/down)
+
+## Public live demo
+
+The Railway image enables **Try live demo** on the login page. Each evaluator
+owns a separate workspace for two hours, with a sample member for testing
+role changes. The workspace starts empty. Existing workspaces and their
+request history, benchmarks, and experiments stay private. Signing out
+ends the demo and invalidates its workspace API keys. Later demo starts
+remove expired workspaces after a grace period.
+
+Demo admission uses Redis across replicas. It allows up to 60 starts, 120
+generations, and 20 benchmark uploads per rolling 24 hours, with tighter
+short-term bursts. Benchmark uploads are limited to 512 KiB. Normal
+workspace and provider limits apply to all demo calls. To stop new demos,
+set `FULCRUM_DEMO_ENABLED=false` in the Railway service variables.
+
+Upgrade existing deployments to database revision 4 with the privileged
+Fulcrum migration role before starting this image. The migration adds only
+the demo workspace lease table and its index. Keep the application's runtime
+role restricted.

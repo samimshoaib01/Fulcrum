@@ -1,6 +1,7 @@
 import logging
 from dataclasses import dataclass
 from hashlib import sha256
+from typing import Literal
 from uuid import uuid4
 
 from anyio import CancelScope
@@ -180,6 +181,14 @@ class RateLimits:
     caller_dashboard_request_burst: int = 20
 
 
+DemoOperation = Literal["sign-in", "generation", "benchmark upload"]
+_DEMO_LIMITS: dict[DemoOperation, tuple[int, int, int]] = {
+    "sign-in": (6, 3, 60),
+    "generation": (12, 4, 120),
+    "benchmark upload": (3, 2, 20),
+}
+
+
 class RedisRateLimiter:
     def __init__(self, redis: Redis, limits: RateLimits, namespace: str, *, receipt_seconds: int = 86_400) -> None:
         self._buckets = RedisBuckets(redis, receipt_seconds)
@@ -213,6 +222,15 @@ class RedisRateLimiter:
             (Bucket(f"{prefix}:total", total, total), 1),
             (Bucket(f"{prefix}:account:{identity}", account, account), 1),
         ))
+
+    async def admit_demo(self, operation: DemoOperation) -> None:
+        prefix = f"{self._namespace}:{{demo}}"
+        per_minute, burst, per_day = _DEMO_LIMITS[operation]
+        label = operation.replace(" ", "-")
+        await self._buckets.take(
+            ((Bucket(f"{prefix}:{label}:rpm", per_minute, burst), 1),),
+            request_windows=(RequestWindow(f"{prefix}:{label}:day", per_day, 86_400_000),),
+        )
 
 
 @dataclass(frozen=True)

@@ -8,7 +8,8 @@ export function WorkspaceAccess({ children }: { children: (workspaces: Workspace
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
   const [signedOut, setSignedOut] = useState(false);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"login" | "demo" | null>(null);
+  const [demoEnabled, setDemoEnabled] = useState(false);
 
   async function load() {
     try {
@@ -27,9 +28,18 @@ export function WorkspaceAccess({ children }: { children: (workspaces: Workspace
 
   useEffect(() => { void load(); }, []);
 
+  useEffect(() => {
+    if (!signedOut) return;
+    const controller = new AbortController();
+    void request<{ enabled: boolean }>("/auth/demo", { signal: controller.signal })
+      .then(({ enabled }) => { if (!controller.signal.aborted) setDemoEnabled(enabled); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [signedOut]);
+
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
+    setBusy("login");
     setError("");
     const form = new FormData(event.currentTarget);
     try {
@@ -41,7 +51,22 @@ export function WorkspaceAccess({ children }: { children: (workspaces: Workspace
     } catch (error) {
       setError(message(error));
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  }
+
+  async function startDemo() {
+    setBusy("demo");
+    setError("");
+    try {
+      const workspace = await request<Workspace>("/auth/demo", { method: "POST" });
+      window.location.hash = "playground";
+      setWorkspaces([workspace]);
+      setSignedOut(false);
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -61,11 +86,21 @@ export function WorkspaceAccess({ children }: { children: (workspaces: Workspace
     {(!workspaces || error) && <section className="workspace-access trace-panel">
       {!workspaces && <h1>{signedOut ? "Sign in to Fulcrum" : "Fulcrum"}</h1>}
       {error && <p className="request-error" role="alert">{error}</p>}
-      {signedOut ? <form className="workspace-access-form" onSubmit={login}>
-        <label>Username<input name="username" autoComplete="username" required maxLength={64} /></label>
-        <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
-        <button className="request-button primary" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-      </form> : !workspaces && (error
+      {signedOut ? <>
+        <form className="workspace-access-form" onSubmit={login}>
+          <label>Username<input name="username" autoComplete="username" required maxLength={64} /></label>
+          <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+          <button className="request-button primary" disabled={busy !== null}>
+            {busy === "login" ? "Signing in…" : "Sign in"}
+          </button>
+        </form>
+        {demoEnabled && <div className="workspace-demo">
+          <button className="request-button secondary" type="button" disabled={busy !== null} onClick={() => void startDemo()}>
+            {busy === "demo" ? "Opening demo…" : "Try live demo"}
+          </button>
+          <p>Explore Fulcrum with live models in your own two-hour workspace.</p>
+        </div>}
+      </> : !workspaces && (error
         ? <button className="request-button secondary" onClick={() => void load()}>Retry</button>
         : <p role="status">Checking session…</p>)}
     </section>}
