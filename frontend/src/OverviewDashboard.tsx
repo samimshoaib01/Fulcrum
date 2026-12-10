@@ -16,10 +16,11 @@ const ranges: { key: TrafficRange; title: string }[] = [
   { key: "1h", title: "1 hour" }, { key: "24h", title: "24 hours" }, { key: "7d", title: "7 days" },
 ];
 
-export function ProviderTopology({ providers }: { providers?: ProviderNode[] }) {
+export function ProviderTopology({ providers, available }: { providers?: ProviderNode[]; available?: boolean }) {
   const [selected, setSelected] = useState("");
   const ordered = [...(providers ?? [])].sort((a, b) => Number(!!b.health) - Number(!!a.health));
   const provider = ordered.find((node) => node.provider === selected) ?? ordered[0];
+  if (available === false) return <p className="overview-empty" role="status">Provider health is temporarily unavailable.</p>;
   if (!provider) return <p className="overview-empty">Loading providers…</p>;
   const health = provider.health;
   return <>
@@ -46,7 +47,6 @@ export function ProviderTopology({ providers }: { providers?: ProviderNode[] }) 
         ? <p>Enabled models · {provider.enabled_models.join(", ")}</p>
         : <p>{provider.catalog_models} catalog {provider.catalog_models === 1 ? "entry" : "entries"} · 0 enabled models</p>}
     </div>
-    <p className="overview-note">Circuit states reflect this backend worker.</p>
   </>;
 }
 
@@ -100,7 +100,7 @@ export function OverviewDashboard({ onHealth }: { onHealth: (status: HealthStatu
 
   const totals = trafficTotals(traffic?.buckets ?? []);
   const requestCount = totals.completed + totals.failed + totals.unserved + totals.pending;
-  const providers = snapshot?.providers.filter((node) => node.health !== null && node.enabled_models.length > 0).length;
+  const providers = snapshot?.provider_health_available === false ? undefined : snapshot?.providers.filter((node) => node.health !== null && node.enabled_models.length > 0).length;
   const stats = [
     { label: "Requests", value: traffic ? count(requestCount) : "—", description: "In selected range", tone: "neutral" },
     { label: "Completed", value: traffic ? count(totals.completed) : "—", description: "Responses served", tone: "good" },
@@ -140,7 +140,7 @@ export function OverviewDashboard({ onHealth }: { onHealth: (status: HealthStatu
         </section>
         <section className="trace-panel overview-topology">
           <div className="trace-panel-header"><div><h2>Provider topology</h2><p>Adapters, enabled models, and circuit health</p></div></div>
-          <ProviderTopology providers={snapshot?.providers} />
+          <ProviderTopology providers={snapshot?.providers} available={snapshot?.provider_health_available} />
         </section>
         <section className="trace-panel overview-recent">
           <div className="trace-panel-header"><div><h2>Live requests</h2><p>Latest routing activity</p></div><a className="request-link" href="#requests">All requests ↗</a></div>

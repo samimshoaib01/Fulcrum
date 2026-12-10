@@ -11,6 +11,10 @@ from fulcrum.providers.types import ErrorKind, GenerationError
 PROVIDER_FAILURES = {ErrorKind.TIMEOUT, ErrorKind.RATE_LIMITED, ErrorKind.UNAVAILABLE}
 
 
+class ProviderHealthUnavailable(RuntimeError):
+    """The shared circuit state could not be read or updated."""
+
+
 @dataclass(frozen=True)
 class ProviderHealth:
     provider: Provider
@@ -26,7 +30,7 @@ class ProviderHealth:
 @dataclass(frozen=True)
 class AttemptPermit:
     provider: Provider
-    epoch: int
+    epoch: int | str
     probe: bool = False
 
 

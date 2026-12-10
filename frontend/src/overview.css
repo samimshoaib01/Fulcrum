@@ -21,7 +21,6 @@
 .overview-range select { padding: 6px 8px; }
 .overview-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .overview-empty { padding: 18px 0; font-size: 0.9rem; color: var(--muted-ink); }
-.overview-note { margin-top: 7px; font-size: 0.72rem; }
 
 .traffic-figure { margin: 0; }
 .traffic-figure svg { display: block; }

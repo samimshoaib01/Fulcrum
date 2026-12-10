@@ -2,6 +2,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, StringConstraints
 
 from fulcrum.execution.limits import RateLimitExceeded, RateLimiterUnavailable
@@ -132,18 +133,27 @@ def require_owner(request: Request, _: Annotated[None, Depends(workspace_access)
 
 
 @api.post("/login", status_code=204)
-def login(body: Credentials, request: Request, response: Response) -> None:
+async def login(body: Credentials, request: Request, response: Response) -> None:
     _check_csrf(request)
+    limiter = request.app.state.rate_limiter
+    if limiter is not None:
+        try:
+            await limiter.admit_login(body.username)
+        except RateLimitExceeded as error:
+            raise HTTPException(429, "Too many sign-in attempts. Try again shortly.",
+                                headers={"Retry-After": str(error.retry_after or 1)}) from error
+        except RateLimiterUnavailable as error:
+            raise HTTPException(503, "Sign-in is temporarily unavailable.") from error
     store = _access(request)
     try:
-        token = store.start_session(body.username, body.password)
+        token = await run_in_threadpool(store.start_session, body.username, body.password)
     except LoginBusy as error:
         raise HTTPException(503, "Sign-in is busy. Try again shortly.", headers={"Retry-After": "1"}) from error
     if token is None:
         raise HTTPException(401, "Invalid username or password.")
     previous = request.cookies.get(COOKIE)
     if previous:
-        store.end_session(previous)
+        await run_in_threadpool(store.end_session, previous)
     response.set_cookie(
         COOKIE, token, httponly=True, secure=request.app.state.session_secure_cookie, samesite="strict",
         max_age=int(SESSION_AGE.total_seconds()),

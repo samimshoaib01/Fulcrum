@@ -1,0 +1,105 @@
+x-backend: &backend
+  image: fulcrum-backend:local
+  build: ./backend
+  environment: &backend-env
+    FULCRUM_DATABASE_URL: postgresql+psycopg://fulcrum@postgres:5432/fulcrum
+    FULCRUM_DATABASE_PASSWORD: ${FULCRUM_DB_PASSWORD:-fulcrum-dev}
+    FULCRUM_REDIS_URL: redis://redis:6379/0
+    FULCRUM_SESSION_SECURE_COOKIE: "false"
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: fulcrum
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres-dev}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "fulcrum"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  db-setup:
+    image: postgres:17-alpine
+    entrypoint: ["/bin/sh", "/ops/postgres-init.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGDATABASE: fulcrum
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres-dev}
+      FULCRUM_DB_PASSWORD: ${FULCRUM_DB_PASSWORD:-fulcrum-dev}
+      FULCRUM_MIGRATION_PASSWORD: ${FULCRUM_MIGRATION_PASSWORD:-migration-dev}
+    volumes:
+      - ./deploy/postgres-init.sh:/ops/postgres-init.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *backend
+    command: ["python", "-m", "fulcrum.workspaces", "migrate"]
+    environment:
+      <<: *backend-env
+      FULCRUM_DATABASE_URL: postgresql+psycopg://fulcrum_migrate@postgres:5432/fulcrum
+      FULCRUM_DATABASE_PASSWORD: ${FULCRUM_MIGRATION_PASSWORD:-migration-dev}
+    depends_on:
+      db-setup:
+        condition: service_completed_successfully
+
+  api:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      FULCRUM_OTEL_ENABLED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/health', timeout=2).close()"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FULCRUM_WEB_PORT:-8080}:80"
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${FULCRUM_PROMETHEUS_PORT:-9090}:9090"
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:${FULCRUM_JAEGER_PORT:-16686}:16686"
+
+volumes:
+  postgres-data:
+  redis-data:
+  prometheus-data:

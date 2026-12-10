@@ -47,6 +47,27 @@ npm run dev
 
 Open the URL Vite prints, usually [localhost:5173](http://localhost:5173), and sign in with the account you created. Use the workspace selector to switch or create workspaces. For deployment, serve the dashboard over HTTPS and forward `/auth`, `/workspaces`, and `/health` to FastAPI on the same origin. Keep the default secure cookie setting over HTTPS.
 
+## Run with Docker Compose
+
+From the repository root, start PostgreSQL, Redis, the backend, and the dashboard, along with Prometheus and Jaeger. Compose provisions separate PostgreSQL roles and runs migrations before starting the API. The API role has data access and is subject to row-level security. Schema changes use the migration role.
+
+```bash
+docker compose up --build -d
+docker compose exec api python -m fulcrum.workspaces create-user admin --claim-legacy
+```
+
+Sign in at [Fulcrum](http://localhost:8080). Open [Prometheus](http://localhost:9090) to query metrics or [Jaeger](http://localhost:16686) to find traces for the `fulcrum` service. These ports bind to loopback. The API, Redis, and PostgreSQL are on the Compose network. The dashboard proxies API requests and streams on the same origin.
+
+Compose uses mock generation and local development database passwords. Set `POSTGRES_PASSWORD`, `FULCRUM_MIGRATION_PASSWORD`, and `FULCRUM_DB_PASSWORD` in the Compose environment to supply your own. PostgreSQL's admin password is initialized with the database volume. Set `FULCRUM_WEB_PORT`, `FULCRUM_PROMETHEUS_PORT`, or `FULCRUM_JAEGER_PORT` before starting to change the published ports. `docker compose down` stops the stack and keeps its database, Redis, and Prometheus volumes.
+
+## Metrics and tracing
+
+The backend serves Prometheus metrics at `/metrics`. Scrape each API instance individually. Metrics cover HTTP requests and elapsed time, routing outcomes, generation outcomes, provider attempts and latency, and reported input and output tokens. They use route templates and provider names as labels, with no workspace IDs or request content.
+
+Set `FULCRUM_OTEL_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT` to the base URL of an OTLP/HTTP receiver, for example `http://localhost:4318`. The backend exports HTTP, routing, and provider attempt spans and continues incoming W3C trace context. Traces exclude prompts, answers, credentials, and raw URLs. Compose sends traces directly to Jaeger.
+
+GitHub Actions runs backend tests with Redis and PostgreSQL, the Python SDK and CLI tests, and the frontend and TypeScript SDK tests. Its Compose smoke test covers sign-in, workspace and key isolation, routing, streaming, metrics, and trace export.
+
 ## Workspaces and sign-in
 
 Back up an existing database and stop the old backend before running `python -m fulcrum.workspaces migrate`. The migration preserves existing resource IDs, assignments, grades, usage records, benchmark summaries, and learning counts in the private **Default workspace**. The migration is transactional and can be rerun. Assign that workspace to its operator by creating the account with `--claim-legacy` or running `python -m fulcrum.workspaces claim-legacy USERNAME` for an existing account.
@@ -123,7 +144,9 @@ For the TypeScript package, run `npm ci` and `npm pack` from `sdk/typescript/`, 
 
 ## Redis rate limits
 
-Set `FULCRUM_REDIS_URL=redis://127.0.0.1:6379/0` to enable rate limits. Point all backend workers at the same Redis database and use the same `FULCRUM_RATE_LIMIT_NAMESPACE`. Use a distinct namespace for each deployment sharing a Redis database. With the URL unset, local development runs with rate limiting disabled.
+Sign-in attempts are capped at 10 per account and 120 across the deployment per minute when Redis is configured. Set `FULCRUM_LOGIN_ATTEMPTS_PER_MINUTE` and `FULCRUM_TOTAL_LOGIN_ATTEMPTS_PER_MINUTE` to change those limits.
+
+Set `FULCRUM_REDIS_URL=redis://127.0.0.1:6379/0` to enable rate limits and shared provider health. Point all backend workers at the same Redis database and use the same `FULCRUM_RATE_LIMIT_NAMESPACE`. Use a distinct namespace for each deployment sharing a Redis database. With the URL unset, local development uses process-local provider health and disables rate limiting.
 
 | Limit | Environment setting | Default per minute |
 | --- | --- | ---: |
@@ -132,7 +155,7 @@ Set `FULCRUM_REDIS_URL=redis://127.0.0.1:6379/0` to enable rate limits. Point al
 | Workspace tokens | `FULCRUM_WORKSPACE_TOKENS_PER_MINUTE` | 120,000 |
 | Tokens per signed-in user or API key in a workspace | `FULCRUM_CALLER_TOKENS_PER_MINUTE` | 30,000 |
 
-Redis enforces both scopes atomically using fixed one-minute windows. Fulcrum counts one request at the workspace API and reserves estimated input plus maximum output before each generation attempt, including retries and fallbacks. It settles the reservation against reported usage when available and keeps the estimate when usage is unknown. An exceeded limit returns `429` with `Retry-After` when another window can admit the request. With Redis configured, an outage returns `503` for rate-limited traffic. Membership and API key management stay available so owners can revoke access during an outage.
+Redis enforces both scopes atomically using fixed one-minute windows. Fulcrum counts one request at the workspace API and reserves estimated input plus maximum output before each generation attempt, including retries and fallbacks. It settles the reservation against reported usage when available and keeps the estimate when usage is unknown. An exceeded limit returns `429` with `Retry-After` when another window can admit the request. With Redis configured, an outage returns `503` for rate-limited traffic. Signed-in owners can still manage membership and revoke keys during a Redis outage. New sign-ins receive `503` while Redis is unavailable.
 
 ## Run checks
 
@@ -378,7 +401,7 @@ Set credentials in `backend/.env` or the backend process environment. Ollama gen
 
 The generation deadline covers calls and backoff. Timeouts, rate limits, and provider outages allow one retry by default. Backoff grows exponentially with jitter and honors a provider's `Retry-After` when the wait fits. After a transient failure exhausts its retry options, subsequent candidates on that provider are skipped for the request. An unavailable model ID or unusable response can advance to the next ranked model without a same-model retry.
 
-After three consecutive transient failures, a provider's circuit opens for 30 seconds by default. During that period the executor skips the provider and can try an eligible fallback. After cooldown, one request can probe it. A successful probe closes the circuit, and another transient failure reopens it. `GET /routing/provider-health` reports the circuit, recent error, attempt counts, and cooldown for each configured adapter. Health is observed from actual calls and held in memory per workspace and backend process.
+After three consecutive transient failures, a provider's circuit opens for 30 seconds by default. During that period the executor skips the provider and can try an eligible fallback. After cooldown, one request can probe it. A successful probe closes the circuit, and another transient failure reopens it. `GET /routing/provider-health` reports the circuit, recent error, attempt counts, and cooldown for each configured adapter. With Redis configured, workers in the same deployment share provider counters and circuit state per workspace. One worker holds the recovery probe lease at a time. Another can take over when that lease expires. If shared health cannot be read, generation returns HTTP 503 before calling a provider.
 
 | Setting | Default |
 | --- | ---: |

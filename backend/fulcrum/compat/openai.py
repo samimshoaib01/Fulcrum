@@ -165,6 +165,7 @@ def _failed(result: GenerationResponse) -> tuple[int, dict, dict[str, str]]:
         ErrorKind.CIRCUIT_OPEN: 503, ErrorKind.TIMEOUT: 504, ErrorKind.PROFILE_BUDGET_EXHAUSTED: 429,
         ErrorKind.BILLING_UNAVAILABLE: 503, ErrorKind.TOKEN_LIMIT_EXCEEDED: 429,
         ErrorKind.RATE_LIMITER_UNAVAILABLE: 503, ErrorKind.RATE_LIMITED: 429,
+        ErrorKind.PROVIDER_HEALTH_UNAVAILABLE: 503,
         ErrorKind.INVALID_REQUEST: 400, ErrorKind.CONTENT_FILTERED: 400,
     }.get(error.kind, 502)
     headers = {}

@@ -3,14 +3,20 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, select, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
+from fastapi.testclient import TestClient
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from fulcrum.config import Settings
+from fulcrum.main import create_app
 from fulcrum.model_catalog import load_model_catalog
 from fulcrum.routing.rules import RoutingRules
 from fulcrum.storage.routing_rules import RoutingRuleStore, _rule_sets
 from fulcrum.storage.workspace import LEGACY_WORKSPACE_ID, WorkspaceStore
+from fulcrum.workspaces.keys import KeyScope, KeyStore
 from fulcrum.workspaces.migration import migrate
+from fulcrum.workspaces.store import AccessStore
 
 
 def test_postgres_rls_checks_reads_writes_and_pooled_connection_reuse():
@@ -52,4 +58,57 @@ def test_postgres_rls_checks_reads_writes_and_pooled_connection_reuse():
         if created:
             with setup.begin() as connection:
                 connection.execute(DropSchema(schema, cascade=True))
+        setup.dispose()
+
+def test_database_password_is_url_encoded_without_appearing_in_settings_repr():
+    password = "audit-test:question?plus+at@percent%hash#"
+    settings = Settings(_env_file=None, database_url="postgresql+psycopg://fulcrum@localhost/fulcrum",
+                        database_password=password)
+    assert make_url(settings.database_url).password == password
+    assert password not in repr(settings)
+
+
+def test_postgres_application_generation_and_restart():
+    url = os.environ.get("FULCRUM_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Set FULCRUM_TEST_POSTGRES_URL to run against PostgreSQL.")
+    schema = f"fulcrum_api_{uuid4().hex}"
+    setup = create_engine(url)
+    try:
+        with setup.begin() as connection:
+            connection.execute(CreateSchema(schema))
+        scoped_url = make_url(url).update_query_dict({"options": f"-csearch_path={schema}"})
+        engine = create_engine(scoped_url)
+        try:
+            migrate(engine)
+            store = AccessStore(engine)
+            user = store.create_user("postgres-test", "local-test-password-only")
+            workspace = store.create_workspace("Postgres test", user)
+            second = store.create_workspace("Isolated", user)
+            key = KeyStore(engine, workspace.id).create("smoke", frozenset(KeyScope))
+        finally:
+            engine.dispose()
+        settings = Settings(_env_file=None, database_url=scoped_url.render_as_string(hide_password=False))
+        auth = {"Authorization": f"Bearer {key.secret}"}
+        prefix = f"/workspaces/{workspace.id}"
+        with TestClient(create_app(settings), base_url="https://testserver") as client:
+            response = client.post(prefix + "/routing/generate", headers=auth, json={
+                "prompt": "What is the capital of France?",
+            }).raise_for_status()
+            assert response.json()["execution"]["status"] == "completed"
+            assert response.json()["history_saved"]
+            request_id = response.json()["request_id"]
+            assert client.post(f"/workspaces/{second.id}/routing/preview", headers=auth, json={
+                "prompt": "What is the capital of France?",
+            }).status_code == 401
+
+        with TestClient(create_app(settings), base_url="https://testserver") as client:
+            client.post("/auth/login", headers={"X-Fulcrum-Request": "1"}, json={
+                "username": "postgres-test", "password": "local-test-password-only",
+            }).raise_for_status()
+            assert client.get(prefix + "/routing/requests/" + request_id).raise_for_status().json()["status"] == "completed"
+            assert client.get(f"/workspaces/{second.id}/routing/requests/" + request_id).status_code == 404
+    finally:
+        with setup.begin() as connection:
+            connection.execute(DropSchema(schema, if_exists=True, cascade=True))
         setup.dispose()

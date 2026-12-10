@@ -31,6 +31,7 @@ export type ProviderNode = {
 export type OverviewSnapshot = {
   database_available: boolean;
   providers: ProviderNode[];
+  provider_health_available?: boolean;
   recent_requests: RequestSummary[] | null;
 };
 

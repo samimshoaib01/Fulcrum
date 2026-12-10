@@ -1,3 +1,5 @@
+import logging
+from contextlib import nullcontext
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -6,8 +8,10 @@ from time import monotonic
 from typing import Literal
 
 import anyio
+from opentelemetry.trace import StatusCode
 
 from fulcrum.model_catalog import ModelCatalog, ModelSpec, Provider
+from fulcrum.observability import Observability
 from fulcrum.prompt_analysis import Capability
 from fulcrum.providers.types import (
     ErrorKind,
@@ -25,9 +29,12 @@ from fulcrum.providers.types import (
 from fulcrum.routing import RoutingDecision
 
 from .budget import AttemptBudget, BudgetLimit, BudgetUnavailable
-from .health import PROVIDER_FAILURES, ProviderCircuitBreaker, ProviderHealth
+from .health import PROVIDER_FAILURES, AttemptPermit, ProviderCircuitBreaker, ProviderHealth, ProviderHealthUnavailable
+from .shared_health import RedisProviderCircuitBreaker
 from .limits import AttemptTokenQuota, RateLimitExceeded, RateLimiterUnavailable
 
+
+logger = logging.getLogger(__name__)
 
 StreamSink = Callable[[str, str], Awaitable[None]]
 
@@ -108,9 +115,11 @@ class ModelExecutor:
         timeout_seconds: float,
         attempt_timeout_seconds: float,
         retry_policy: RetryPolicy | None = None,
-        circuit_breaker: ProviderCircuitBreaker | None = None,
+        circuit_breaker: ProviderCircuitBreaker | RedisProviderCircuitBreaker | None = None,
+        telemetry: Observability | None = None,
     ) -> None:
         self._catalog = catalog
+        self._telemetry = telemetry
         self._providers = dict(providers)
         self._timeout = timeout_seconds
         self._attempt_timeout = attempt_timeout_seconds
@@ -148,7 +157,9 @@ class ModelExecutor:
             provider = self._providers.get(model.provider)
             skip = self._skip_reason(model, provider, required, failed_providers, remaining_budget, reserved)
             if skip is not None:
-                attempts.append(GenerationAttempt(model_id, model.provider, "skipped", 0, error=skip))
+                attempted = GenerationAttempt(model_id, model.provider, "skipped", 0, error=skip)
+                attempts.append(attempted)
+                self._record_attempt(attempted)
                 if failure is None or skip.kind == ErrorKind.BUDGET_EXHAUSTED:
                     failure = skip
                 continue
@@ -171,11 +182,22 @@ class ModelExecutor:
                         exposed_text = True
                         await on_text(model_id, text)
 
-                attempted, result = await self._attempt(
-                    model_id, model, provider, request, number, backoff,
-                    budget=budget, estimate=billing_estimate, deadline=deadline,
-                    token_quota=token_quota, token_estimate=token_estimate, emit=emit if on_text is not None else None,
+                attempt_span = (
+                    self._telemetry.span("fulcrum.provider.attempt") if self._telemetry is not None else nullcontext()
                 )
+                with attempt_span as span:
+                    attempted, result = await self._attempt(
+                        model_id, model, provider, request, number, backoff,
+                        budget=budget, estimate=billing_estimate, deadline=deadline,
+                        token_quota=token_quota, token_estimate=token_estimate, emit=emit if on_text is not None else None,
+                    )
+                    if span is not None:
+                        span.set_attributes({"fulcrum.provider": model.provider.value, "fulcrum.attempt.outcome": attempted.status})
+                        if attempted.error is not None:
+                            span.set_attribute("error.type", attempted.error.kind.value)
+                        if attempted.status == "failed":
+                            span.set_status(StatusCode.ERROR)
+                self._record_attempt(attempted)
                 attempts.append(attempted)
                 if result is not None:
                     return ExecutionResult(
@@ -187,6 +209,7 @@ class ModelExecutor:
                 assert failure is not None
                 if exposed_text or failure.kind in {
                     ErrorKind.BILLING_UNAVAILABLE, ErrorKind.TOKEN_LIMIT_EXCEEDED, ErrorKind.RATE_LIMITER_UNAVAILABLE,
+                    ErrorKind.PROVIDER_HEALTH_UNAVAILABLE,
                 }:
                     return _failed(attempts, failure)
                 if attempted.status == "skipped":
@@ -203,7 +226,7 @@ class ModelExecutor:
                 if (
                     number > self._retry.max_retries
                     or (remaining_budget is not None and reserved > remaining_budget)
-                    or self._circuits.health(model.provider).circuit == "open"
+                    or await self._open_or_unavailable(model.provider)
                 ):
                     failed_providers.add(model.provider)
                     break
@@ -256,7 +279,14 @@ class ModelExecutor:
         token_estimate: int,
         emit: TextSink | None,
     ) -> tuple[GenerationAttempt, GenerationResult | None]:
-        permit, retry_after = self._circuits.acquire(model.provider)
+        try:
+            permit, retry_after = await self._circuit_call(self._circuits.acquire, model.provider)
+        except ProviderHealthUnavailable:
+            return GenerationAttempt(
+                model_id, model.provider, "skipped", 0,
+                error=ProviderError(ErrorKind.PROVIDER_HEALTH_UNAVAILABLE).details,
+                attempt_number=number, backoff_seconds=backoff,
+            ), None
         if permit is None:
             failure = ProviderError(ErrorKind.CIRCUIT_OPEN, retry_after_seconds=retry_after).details
             return GenerationAttempt(
@@ -271,7 +301,7 @@ class ModelExecutor:
                 try:
                     reservation = await budget.reserve(model_id, estimate)
                 except BudgetUnavailable:
-                    self._circuits.abandon(permit)
+                    await self._abandon(permit)
                     return GenerationAttempt(
                         model_id, model.provider, "skipped", 0,
                         error=ProviderError(ErrorKind.BILLING_UNAVAILABLE).details,
@@ -279,7 +309,7 @@ class ModelExecutor:
                     ), None
                 reservation_id = reservation.id
                 if reservation_id is None:
-                    self._circuits.abandon(permit)
+                    await self._abandon(permit)
                     return GenerationAttempt(
                         model_id, model.provider, "skipped", 0,
                         error=ProviderError(ErrorKind.PROFILE_BUDGET_EXHAUSTED).details,
@@ -289,7 +319,7 @@ class ModelExecutor:
                 try:
                     token_window = await token_quota.reserve(token_estimate)
                 except (RateLimitExceeded, RateLimiterUnavailable) as error:
-                    self._circuits.abandon(permit)
+                    await self._abandon(permit)
                     if budget is not None and reservation_id is not None:
                         await budget.settle(reservation_id, Decimal(0), None, "skipped")
                     failure = (
@@ -307,7 +337,7 @@ class ModelExecutor:
                     await budget.settle(reservation_id, Decimal(0), None, "skipped")
                 if token_quota is not None and token_window is not None:
                     await token_quota.settle(token_window, token_estimate, 0)
-                self._circuits.abandon(permit)
+                await self._abandon(permit)
                 return GenerationAttempt(
                     model_id, model.provider, "skipped", 0,
                     error=ProviderError(ErrorKind.TIMEOUT).details,
@@ -323,8 +353,8 @@ class ModelExecutor:
             except TimeoutError as error:
                 raise ProviderError(ErrorKind.TIMEOUT) from error
         except ProviderError as error:
-            self._circuits.complete(permit, error.details)
             elapsed_ms = round((monotonic() - started) * 1000)
+            await self._complete(permit, error.details)
             cost = _estimated_cost(model, error.usage)
             await _settle_tokens(token_quota, token_window, token_estimate, error.usage)
             if budget is not None and reservation_id is not None:
@@ -336,11 +366,11 @@ class ModelExecutor:
                 error.details, number, backoff,
             ), None
         except BaseException:
-            self._circuits.abandon(permit)
+            await self._abandon(permit)
             raise
 
-        self._circuits.complete(permit, None)
         elapsed_ms = round((monotonic() - started) * 1000)
+        await self._complete(permit, None)
         cost = _estimated_cost(model, result.usage)
         await _settle_tokens(token_quota, token_window, token_estimate, result.usage)
         if budget is not None and reservation_id is not None:
@@ -351,3 +381,45 @@ class ModelExecutor:
             result.usage, cost, result.provider_request_id,
             attempt_number=number, backoff_seconds=backoff,
         ), result
+
+
+    async def _circuit_call(self, operation, *args):
+        if isinstance(self._circuits, RedisProviderCircuitBreaker):
+            return await anyio.to_thread.run_sync(operation, *args)
+        return operation(*args)
+
+    async def _open_or_unavailable(self, provider: Provider) -> bool:
+        try:
+            health = await self._circuit_call(self._circuits.health, provider)
+        except ProviderHealthUnavailable:
+            return True
+        return health.circuit == "open"
+
+    async def _complete(self, permit: AttemptPermit, error: GenerationError | None) -> None:
+        try:
+            await self._circuit_call(self._circuits.complete, permit, error)
+        except ProviderHealthUnavailable:
+            logger.warning("Could not record provider health for %s.", permit.provider)
+
+    async def _abandon(self, permit: AttemptPermit) -> None:
+        if not permit.probe:
+            return
+        with anyio.CancelScope(shield=True):
+            try:
+                await self._circuit_call(self._circuits.abandon, permit)
+            except ProviderHealthUnavailable:
+                logger.warning("Could not release the recovery probe for %s.", permit.provider)
+
+
+    def _record_attempt(self, attempt: GenerationAttempt) -> None:
+        if self._telemetry is None:
+            return
+        telemetry = self._telemetry
+        provider, outcome = attempt.provider.value, attempt.status
+        telemetry.provider_attempts.labels(provider, outcome, attempt.error.kind.value if attempt.error else "none").inc()
+        if outcome != "skipped":
+            telemetry.provider_duration.labels(provider, outcome).observe(attempt.elapsed_ms / 1000)
+        if attempt.usage is not None:
+            for direction, count in (("input", attempt.usage.input_tokens), ("output", attempt.usage.output_tokens)):
+                if count is not None:
+                    telemetry.provider_tokens.labels(provider, direction).inc(count)

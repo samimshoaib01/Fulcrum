@@ -13,7 +13,7 @@ export type CatalogModel = {
   performance: { p95_latency_ms: Evidence; quality: Evidence };
   feedback: { positive: number; negative: number }; learned_quality: number | null;
 };
-export type Catalog = { models: CatalogModel[]; providers: ProviderNode[]; measurements_available: boolean };
+export type Catalog = { models: CatalogModel[]; providers: ProviderNode[]; measurements_available: boolean; provider_health_available?: boolean };
 
 const capabilities = ["vision", "audio_input", "file_input", "web_search", "tool_calling", "structured_output"];
 const evidence = (reading: Evidence) => label(reading.source) + (reading.sample_count ? ` · ${reading.sample_count} samples` : "");
@@ -103,7 +103,7 @@ export function ModelsPage() {
       </section>
       <section className="trace-panel catalog-topology">
         <div className="trace-panel-header"><div><h2>Provider health</h2><p>Observed generation attempts</p></div></div>
-        <ProviderTopology providers={catalog?.providers} />
+        <ProviderTopology providers={catalog?.providers} available={catalog?.provider_health_available} />
       </section>
     </div>
     {models.length > 0 && !loading && <section className="trace-panel manage-section">

@@ -4,9 +4,12 @@ from functools import lru_cache
 
 import httpx2
 from fastapi import APIRouter, Depends, FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from redis import Redis as SyncRedis
 from redis.asyncio import Redis
 from redis.backoff import NoBackoff
+from redis.retry import Retry as SyncRetry
 from redis.asyncio.retry import Retry
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -15,9 +18,11 @@ from fulcrum.compat.openai import api as openai_api
 from fulcrum.config import Settings
 from fulcrum.evaluation.api import api as benchmarks_api
 from fulcrum.execution import ModelExecutor, ProviderCircuitBreaker, RetryPolicy
+from fulcrum.execution.shared_health import RedisProviderCircuitBreaker
 from fulcrum.experiments.api import api as experiments_api
 from fulcrum.model_catalog import Provider, load_model_catalog
 from fulcrum.model_catalog.api import api as models_api
+from fulcrum.observability import InstrumentHTTP, Observability
 from fulcrum.overview.api import OverviewUpdates, api as overview_api
 from fulcrum.prompt_analysis import create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
@@ -52,7 +57,7 @@ class WorkspaceServices:
     model_executor: ModelExecutor
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, telemetry: Observability | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         active_settings = settings if settings is not None else Settings()
@@ -60,7 +65,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.database_engine = engine
         app.state.access_store = AccessStore(engine)
         app.state.session_secure_cookie = active_settings.session_secure_cookie
-        redis = None
+        redis = health_redis = None
+        app.state.telemetry = telemetry if telemetry is not None else Observability.create(active_settings.otel_enabled)
         app.state.rate_limiter = None
         try:
             if active_settings.redis_url is not None:
@@ -68,9 +74,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     active_settings.redis_url.get_secret_value(), socket_connect_timeout=1, socket_timeout=1,
                     retry=Retry(NoBackoff(), 0),
                 )
+                health_redis = SyncRedis.from_url(
+                    active_settings.redis_url.get_secret_value(), socket_connect_timeout=1, socket_timeout=1,
+                    decode_responses=True, retry=SyncRetry(NoBackoff(), 0),
+                )
                 app.state.rate_limiter = RedisRateLimiter(redis, RateLimits(
                     active_settings.workspace_requests_per_minute, active_settings.caller_requests_per_minute,
                     active_settings.workspace_tokens_per_minute, active_settings.caller_tokens_per_minute,
+                    active_settings.login_attempts_per_minute, active_settings.total_login_attempts_per_minute,
                 ), active_settings.rate_limit_namespace)
             catalog = load_model_catalog(settings=active_settings)
             app.state.model_catalog = catalog
@@ -95,15 +106,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
                     @lru_cache(maxsize=256)
                     def workspace_services(workspace_id: str) -> WorkspaceServices:
+                        circuit_settings = {
+                            "failure_threshold": active_settings.provider_circuit_failure_threshold,
+                            "cooldown_seconds": active_settings.provider_circuit_cooldown_seconds,
+                        }
+                        if health_redis is None:
+                            breaker = ProviderCircuitBreaker(adapters.keys(), **circuit_settings)
+                        else:
+                            breaker = RedisProviderCircuitBreaker(
+                                health_redis, adapters.keys(), namespace=active_settings.rate_limit_namespace,
+                                workspace_id=workspace_id, probe_lease_seconds=active_settings.generation_timeout_seconds + 5,
+                                **circuit_settings,
+                            )
                         executor = ModelExecutor(
                             catalog, adapters, timeout_seconds=active_settings.generation_timeout_seconds,
                             attempt_timeout_seconds=active_settings.generation_attempt_timeout_seconds,
-                            retry_policy=retry_policy,
-                            circuit_breaker=ProviderCircuitBreaker(
-                                adapters.keys(),
-                                failure_threshold=active_settings.provider_circuit_failure_threshold,
-                                cooldown_seconds=active_settings.provider_circuit_cooldown_seconds,
-                            ),
+                            retry_policy=retry_policy, circuit_breaker=breaker, telemetry=app.state.telemetry,
                         )
                         return WorkspaceServices(
                             billing_store=BillingStore(engine, catalog, workspace_id),
@@ -123,9 +141,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if redis is not None:
                 await redis.aclose()
+            if health_redis is not None:
+                health_redis.close()
             engine.dispose()
+            app.state.telemetry.shutdown()
 
     app = FastAPI(title="Fulcrum", lifespan=lifespan)
+    app.add_middleware(InstrumentHTTP)
     app.include_router(auth_api)
     workspace_api = APIRouter(prefix="/workspaces/{workspace_id}", dependencies=[Depends(bind_stores)])
     operations = APIRouter(dependencies=[Depends(charge_request)])
@@ -143,6 +165,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(SQLAlchemyError)
     async def database_error(request: Request, error: SQLAlchemyError):
         return JSONResponse(status_code=503, content={"detail": "Fulcrum database is unavailable."})
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics(request: Request) -> Response:
+        data = generate_latest(request.app.state.telemetry.registry)
+        return Response(data, headers={"Content-Type": CONTENT_TYPE_LATEST, "Cache-Control": "no-store"})
 
     @app.get(
         "/health",

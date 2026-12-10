@@ -14,6 +14,7 @@ from fulcrum.main import create_app
 from fulcrum.model_catalog import Provider
 from fulcrum.providers.types import ErrorKind, ProviderError
 from fulcrum.rate_limits import RateLimits, RedisRateLimiter
+from fulcrum.workspaces.api import COOKIE
 from fulcrum.workspaces.migration import migrate
 
 from test_workspace_isolation import PASSWORD, PROMPT, VERIFIED, login, workspace
@@ -163,7 +164,12 @@ def test_an_unknown_usage_failure_consumes_quota_before_a_retry(tmp_path, redis_
 def test_redis_outage_fails_closed_but_key_revocation_stays_available(tmp_path):
     settings = _settings(tmp_path, f"unix://{tmp_path}/missing.sock")
     with TestClient(create_app(settings), base_url="https://testserver") as client:
-        home = _admin(client)
+        migrate(client.app.state.database_engine)
+        store = client.app.state.access_store
+        store.create_user("owner", PASSWORD)
+        client.cookies.set(COOKIE, store.start_session("owner", PASSWORD))
+        assert login(client, "owner").status_code == 503
+        home = f"/workspaces/{workspace(client, 'Existing session')}"
         key = _issue(client, home)
         assert client.post(home + "/routing/generate", headers=_auth(key["secret"]), json={"prompt": PROMPT}).status_code == 503
         assert client.delete(home + f"/api-keys/{key['key']['id']}", headers=VERIFIED).status_code == 204
@@ -185,3 +191,19 @@ def test_openai_compatible_limits_return_json_errors_before_sse(tmp_path, redis_
         request_limit = client.post(endpoint, headers=auth, json={**body, "max_tokens": 8})
         assert request_limit.status_code == 429 and "retry-after" in request_limit.headers
         assert request_limit.json()["error"]["type"] == "rate_limit_error"
+
+def test_login_limits_are_shared_across_workers_and_normalize_usernames(tmp_path, redis_url):
+    settings = _settings(tmp_path, redis_url, login_attempts_per_minute=2)
+    with TestClient(create_app(settings), base_url="https://testserver") as first, TestClient(
+        create_app(settings), base_url="https://testserver",
+    ) as second:
+        migrate(first.app.state.database_engine)
+        store = first.app.state.access_store
+        store.create_user("owner", PASSWORD)
+        store.create_user("another", PASSWORD)
+        assert login(first, "owner", "incorrect").status_code == 401
+        assert login(second, " Owner ", "incorrect").status_code == 401
+        blocked = login(first, "OWNER")
+        assert blocked.status_code == 429
+        assert 1 <= int(blocked.headers["Retry-After"]) <= 60
+        assert login(second, "another").status_code == 204

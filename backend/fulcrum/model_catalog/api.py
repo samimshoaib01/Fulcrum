@@ -30,6 +30,7 @@ class CatalogView(BaseModel):
     models: list[CatalogEntry]
     providers: list[ProviderNode]
     measurements_available: bool
+    provider_health_available: bool = True
 
 
 @api.get("", dependencies=[Depends(require_models_read)])
@@ -38,7 +39,7 @@ def models(request: Request, task: TaskType = TaskType.FACTUAL,
     state = request.app.state
     workspace = request.state.workspace
     catalog = state.model_catalog
-    providers = provider_nodes(catalog, workspace.model_executor)
+    providers, health_available = provider_nodes(catalog, workspace.model_executor)
     adapters = state.provider_capabilities
 
     def entries(lookup=None, feedback=None):
@@ -63,6 +64,12 @@ def models(request: Request, task: TaskType = TaskType.FACTUAL,
     try:
         lookup = workspace.performance_store.lookup(workspace.routing_history_store)
         feedback = workspace.routing_history_store.learning_snapshot(task, (complexity,))
-        return CatalogView(models=entries(lookup, feedback), providers=providers, measurements_available=lookup is not None)
+        return CatalogView(
+            models=entries(lookup, feedback), providers=providers, measurements_available=lookup is not None,
+            provider_health_available=health_available,
+        )
     except SQLAlchemyError:
-        return CatalogView(models=entries(), providers=providers, measurements_available=False)
+        return CatalogView(
+            models=entries(), providers=providers, measurements_available=False,
+            provider_health_available=health_available,
+        )

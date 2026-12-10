@@ -3,7 +3,7 @@ from sqlalchemy.engine import Engine
 
 
 def make_engine(database_url: str) -> Engine:
-    engine = create_engine(database_url, pool_pre_ping=True)
+    engine = create_engine(database_url, pool_pre_ping=True, hide_parameters=True)
     if engine.dialect.name == "sqlite":
         @event.listens_for(engine, "connect")
         def enable_foreign_keys(connection, _):

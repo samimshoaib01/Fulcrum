@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from fulcrum.execution import ModelExecutor
+from fulcrum.execution.health import ProviderHealthUnavailable
 from fulcrum.model_catalog import ModelCatalog, Provider
 from fulcrum.storage.overview import OverviewStore
 from fulcrum.storage.routing_history import RoutingHistoryStore
@@ -33,8 +34,12 @@ class OverviewUpdates:
         event.set()
 
 
-def provider_nodes(catalog: ModelCatalog, executor: ModelExecutor) -> list[ProviderNode]:
-    health = {row.provider: row for row in executor.provider_health()}
+def provider_nodes(catalog: ModelCatalog, executor: ModelExecutor) -> tuple[list[ProviderNode], bool]:
+    health_available = True
+    try:
+        health = {row.provider: row for row in executor.provider_health()}
+    except ProviderHealthUnavailable:
+        health, health_available = {}, False
     providers = []
     for provider in Provider:
         models = {name: spec for name, spec in catalog.models.items() if spec.provider == provider}
@@ -45,7 +50,7 @@ def provider_nodes(catalog: ModelCatalog, executor: ModelExecutor) -> list[Provi
             provider=provider, health=observed, catalog_models=len(models),
             enabled_models=sorted(name for name, spec in models.items() if spec.enabled),
         ))
-    return providers
+    return providers, health_available
 
 
 def _snapshot(history: RoutingHistoryStore, catalog: ModelCatalog, executor: ModelExecutor) -> OverviewSnapshot:
@@ -53,7 +58,11 @@ def _snapshot(history: RoutingHistoryStore, catalog: ModelCatalog, executor: Mod
         requests = history.list_requests(limit=12).items
     except SQLAlchemyError:
         requests = None
-    return OverviewSnapshot(database_available=requests is not None, recent_requests=requests, providers=provider_nodes(catalog, executor))
+    providers, health_available = provider_nodes(catalog, executor)
+    return OverviewSnapshot(
+        database_available=requests is not None, recent_requests=requests,
+        providers=providers, provider_health_available=health_available,
+    )
 
 
 def _sse(event: str, payload: str) -> str:

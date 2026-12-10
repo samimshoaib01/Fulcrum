@@ -1,5 +1,6 @@
 import logging
 from dataclasses import dataclass
+from hashlib import sha256
 
 from anyio import CancelScope
 from redis.asyncio import Redis
@@ -54,6 +55,8 @@ class RateLimits:
     caller_requests: int
     workspace_tokens: int
     caller_tokens: int
+    login_attempts: int = 10
+    total_login_attempts: int = 120
 
 
 class RedisRateLimiter:
@@ -67,31 +70,37 @@ class RedisRateLimiter:
         return CallerQuota(self._redis, (f"{prefix}:workspace", f"{prefix}:{caller}"), self._limits)
 
 
+    async def admit_login(self, username: str) -> None:
+        identity = sha256(username.strip().lower().encode()).hexdigest()
+        prefix = f"{self._namespace}:{{login}}"
+        keys = (f"{prefix}:total", f"{prefix}:account:{identity}")
+        await _charge(self._redis, keys, "requests", 1, self._limits.total_login_attempts, self._limits.login_attempts)
+
+
+async def _charge(redis: Redis, keys: tuple[str, str], metric: str, amount: int, total: int, caller: int) -> int:
+    # A bound check before Redis also keeps unbounded user integers out of Lua.
+    if amount > min(total, caller):
+        raise RateLimitExceeded(None)
+    try:
+        retry, window = await redis.eval(_CHARGE, len(keys), *keys, metric, amount, total, caller)
+    except RedisError as error:
+        raise RateLimiterUnavailable from error
+    if retry != 0:
+        raise RateLimitExceeded(retry if retry > 0 else None)
+    return window
+
+
 @dataclass(frozen=True)
 class CallerQuota:
     _redis: Redis
     _keys: tuple[str, str]
     _limits: RateLimits
 
-    async def _charge(self, metric: str, amount: int, workspace_limit: int, caller_limit: int) -> int:
-        # A bound check before Redis also keeps unbounded user integers out of Lua.
-        if amount > min(workspace_limit, caller_limit):
-            raise RateLimitExceeded(None)
-        try:
-            retry, window = await self._redis.eval(
-                _CHARGE, len(self._keys), *self._keys, metric, amount, workspace_limit, caller_limit,
-            )
-        except RedisError as error:
-            raise RateLimiterUnavailable from error
-        if retry != 0:
-            raise RateLimitExceeded(retry if retry > 0 else None)
-        return window
-
     async def request(self) -> None:
-        await self._charge("requests", 1, self._limits.workspace_requests, self._limits.caller_requests)
+        await _charge(self._redis, self._keys, "requests", 1, self._limits.workspace_requests, self._limits.caller_requests)
 
     async def reserve(self, tokens: int) -> int:
-        return await self._charge("tokens", tokens, self._limits.workspace_tokens, self._limits.caller_tokens)
+        return await _charge(self._redis, self._keys, "tokens", tokens, self._limits.workspace_tokens, self._limits.caller_tokens)
 
     async def settle(self, window: int, reserved: int, actual: int) -> None:
         if reserved == actual:

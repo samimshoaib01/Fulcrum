@@ -11,9 +11,13 @@ dependencies = [
     "anyio>=4.1,<5",
     "fastapi>=0.166,<1",
     "httpx2>=2,<3",
+    "opentelemetry-exporter-otlp-proto-http>=1.35,<2",
+    "opentelemetry-sdk>=1.35,<2",
+    "prometheus-client>=0.22,<1",
     "pydantic-settings>=2.8,<3",
     "redis>=5,<8",
     "sqlalchemy>=2.0,<2.1",
+    "tzdata>=2025.1",
     "uvicorn>=0.34,<1",
 ]
 

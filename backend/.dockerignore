@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!pyproject.toml
+!fulcrum
+!fulcrum/**
+**/__pycache__
+**/*.pyc

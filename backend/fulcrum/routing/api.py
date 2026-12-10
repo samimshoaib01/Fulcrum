@@ -18,6 +18,7 @@ from fulcrum.workspaces.api import require_admin, require_generation, require_me
 from fulcrum.billing.api import RequestBudget, require_profile
 from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
 from fulcrum.execution.generate import StreamSink
+from fulcrum.execution.health import ProviderHealthUnavailable
 from fulcrum.experiments.api import assign_subject
 from fulcrum.experiments.types import Assignment, Exposure
 from fulcrum.prompt_analysis import AttachmentKind, ComplexityLevel, PromptAnalysis, PromptAnalyzer, TaskType
@@ -210,7 +211,11 @@ def _plans(
 def preview(body: RoutingPreviewRequest, request: Request) -> RoutingPreview:
     state = request.app.state
     router = state.generation_router if request.state.api_key is not None else state.model_router
-    return _plans(body, request, router, (body.preference,))[0]
+    with state.telemetry.span("fulcrum.routing.plan") as span:
+        plan = _plans(body, request, router, (body.preference,))[0]
+        span.set_attributes({"fulcrum.routing.preference": body.preference.value, "fulcrum.routing.outcome": plan.decision.status})
+    state.telemetry.routing_decisions.labels("preview", body.preference.value, plan.decision.status).inc()
+    return plan
 
 
 @api.post("/compare", dependencies=[Depends(require_member)])
@@ -236,7 +241,10 @@ def preview_rule_draft(body: DraftRulePreview, request: Request) -> RuleComparis
 @diagnostics_api.get("/provider-health", dependencies=[Depends(require_models_read)])
 def provider_health(request: Request) -> tuple[ProviderHealth, ...]:
     executor: ModelExecutor = request.state.workspace.model_executor
-    return executor.provider_health()
+    try:
+        return executor.provider_health()
+    except ProviderHealthUnavailable as error:
+        raise HTTPException(503, "Shared provider health is temporarily unavailable.") from error
 
 
 @api.get("/requests/export")
@@ -324,11 +332,15 @@ async def prepare_generation(
     if assignment is not None and assignment.arm.preference is not None:
         body = body.model_copy(update={"preference": assignment.arm.preference})
     exploration = request.app.state.routing_exploration if assignment is None and requested_model_id is None else None
-    plans = await run_in_threadpool(
-        _plans, body, request, request.app.state.generation_router, (body.preference,), exploration, assignment,
-        requested_model_id=requested_model_id, complete_chat=complete_chat,
-    )
-    plan = plans[0]
+    telemetry = request.app.state.telemetry
+    with telemetry.span("fulcrum.routing.plan") as span:
+        plans = await run_in_threadpool(
+            _plans, body, request, request.app.state.generation_router, (body.preference,), exploration, assignment,
+            requested_model_id=requested_model_id, complete_chat=complete_chat,
+        )
+        plan = plans[0]
+        span.set_attributes({"fulcrum.routing.preference": body.preference.value, "fulcrum.routing.outcome": plan.decision.status})
+    telemetry.routing_decisions.labels("generate", body.preference.value, plan.decision.status).inc()
     history: RoutingHistoryStore = request.state.workspace.routing_history_store
     snapshot = plan.model_dump(mode="json")
     if body.billing_profile_id is not None:
@@ -372,6 +384,7 @@ async def run_generation(
         raise
     finally:
         if execution is not None:
+            request.app.state.telemetry.generations.labels(execution.status).inc()
             with CancelScope(shield=True):
                 history_saved = await _finish_generation(prepared, request, execution)
     return GenerationResponse(
@@ -425,6 +438,7 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
             ErrorKind.CIRCUIT_OPEN: 503, ErrorKind.TIMEOUT: 504,
             ErrorKind.PROFILE_BUDGET_EXHAUSTED: 429, ErrorKind.BILLING_UNAVAILABLE: 503,
             ErrorKind.TOKEN_LIMIT_EXCEEDED: 429, ErrorKind.RATE_LIMITER_UNAVAILABLE: 503,
+            ErrorKind.PROVIDER_HEALTH_UNAVAILABLE: 503,
         }
         kind = execution.error.kind if execution.error is not None else None
         response.status_code = status_by_error.get(kind, 502)

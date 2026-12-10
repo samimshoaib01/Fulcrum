@@ -43,3 +43,4 @@ class OverviewSnapshot(BaseModel):
     database_available: bool
     recent_requests: list[RequestSummary] | None
     providers: list[ProviderNode] = Field(default_factory=list)
+    provider_health_available: bool = True

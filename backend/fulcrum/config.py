@@ -1,7 +1,8 @@
 from pathlib import Path
 
-from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 
 class Settings(BaseSettings):
@@ -11,13 +12,17 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    database_url: str = "sqlite:///./fulcrum.db"
+    database_url: str = Field(default="sqlite:///./fulcrum.db", repr=False)
+    database_password: SecretStr | None = None
     session_secure_cookie: bool = True
     redis_url: SecretStr | None = None
+    otel_enabled: bool = False
     rate_limit_namespace: str = Field(default="fulcrum:quota", pattern=r"^[a-zA-Z0-9:_-]{1,100}$")
     workspace_requests_per_minute: int = Field(default=120, ge=1, le=1_000_000_000)
     caller_requests_per_minute: int = Field(default=30, ge=1, le=1_000_000_000)
     workspace_tokens_per_minute: int = Field(default=120_000, ge=1, le=1_000_000_000)
+    login_attempts_per_minute: int = Field(default=10, ge=1, le=1_000_000)
+    total_login_attempts_per_minute: int = Field(default=120, ge=1, le=1_000_000)
     caller_tokens_per_minute: int = Field(default=30_000, ge=1, le=1_000_000_000)
     model_catalog_path: Path | None = None
     routing_available_providers: frozenset[str] = frozenset({"mock"})
@@ -39,6 +44,14 @@ class Settings(BaseSettings):
     ollama_model: str = ""
     ollama_timeout_seconds: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     ollama_api_key: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def configure_database_password(self):
+        if self.database_password is not None:
+            self.database_url = make_url(self.database_url).set(
+                password=self.database_password.get_secret_value(),
+            ).render_as_string(hide_password=False)
+        return self
 
     @field_validator("ollama_endpoint")
     @classmethod
