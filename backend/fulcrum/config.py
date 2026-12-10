@@ -10,6 +10,7 @@ class Settings(BaseSettings):
         env_prefix="FULCRUM_",
         env_file=".env",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     database_url: str = Field(default="sqlite:///./fulcrum.db", repr=False)
@@ -37,7 +38,11 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
+    gemini_free_tier: bool = False
     groq_api_key: SecretStr | None = None
+    groq_free_tier: bool = False
+    openrouter_api_key: SecretStr | None = None
+    openrouter_free_tier: bool = False
     deepseek_api_key: SecretStr | None = None
     together_api_key: SecretStr | None = None
     ollama_endpoint: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:11434")

@@ -247,3 +247,27 @@ async def test_retry_after_metadata_is_normalized(header):
         assert delay is None
     else:
         assert 0 < delay <= 120
+
+
+async def test_gemini_stream_reports_model_overload_before_emitting_text():
+    class ErrorStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error":{"status":"UNAVAILABLE","message":"This model is currently experiencing high demand."}}'
+
+    def respond(request):
+        assert request.url.path.endswith(":streamGenerateContent")
+        return httpx2.Response(503, stream=ErrorStream(), headers={"retry-after": "2", "x-request-id": "gemini-503"})
+
+    async def emit(_):
+        pytest.fail("The failed attempt emitted text")
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+        adapter = make_providers(_settings(Provider.GEMINI), client)[Provider.GEMINI]
+        with pytest.raises(ProviderError) as caught:
+            await adapter.stream(_REQUEST, emit)
+
+    assert caught.value.details.kind == ErrorKind.MODEL_UNAVAILABLE
+    assert caught.value.details.upstream_status == 503
+    assert caught.value.details.retry_after_seconds == 2
+    assert caught.value.provider_request_id == "gemini-503"
+    assert "high demand" not in str(caught.value)

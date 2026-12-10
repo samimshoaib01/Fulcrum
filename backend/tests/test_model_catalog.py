@@ -35,6 +35,8 @@ def test_custom_file_can_be_selected_by_environment_or_explicit_path(tmp_path, m
     path = tmp_path / "catalog.toml"
     path.write_text(_CUSTOM_CATALOG, encoding="utf-8")
     monkeypatch.setenv("FULCRUM_MODEL_CATALOG_PATH", str(path))
+    monkeypatch.setenv("FULCRUM_GEMINI_FREE_TIER", "true")
+    monkeypatch.setenv("FULCRUM_GROQ_FREE_TIER", "true")
 
     catalog = load_model_catalog()
     assert catalog.get("mock:example").capabilities == {Capability.STRUCTURED_OUTPUT}

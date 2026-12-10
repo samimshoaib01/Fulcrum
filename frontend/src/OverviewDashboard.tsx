@@ -9,7 +9,7 @@ import { providerState, trafficTotals, type OverviewSnapshot, type ProviderNode,
 import "./overview.css";
 
 const providerNames: Record<string, string> = {
-  openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini", groq: "Groq",
+  openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini", groq: "Groq", openrouter: "OpenRouter",
   deepseek: "DeepSeek", together: "Together AI", ollama: "Ollama", mock: "Mock",
 };
 const ranges: { key: TrafficRange; title: string }[] = [

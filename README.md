@@ -19,6 +19,22 @@ Fulcrum is an LLM routing project with a Python and FastAPI backend and a React 
 | `backend/tests/` | Backend tests using pytest |
 | `frontend/` | React app, Vite configuration, and Vitest tests |
 
+## Configure Gemini, Groq, and OpenRouter
+
+For a new checkout, copy `backend/.env.example` to the ignored `backend/.env`. Put your existing provider keys there and add these settings. If the file already contains them, use it as is.
+
+```dotenv
+FULCRUM_GEMINI_API_KEY=your_gemini_key
+FULCRUM_GROQ_API_KEY=your_groq_key
+FULCRUM_OPENROUTER_API_KEY=your_openrouter_key
+FULCRUM_GEMINI_FREE_TIER=true
+FULCRUM_GROQ_FREE_TIER=true
+FULCRUM_OPENROUTER_FREE_TIER=true
+FULCRUM_ROUTING_AVAILABLE_PROVIDERS=["gemini","groq","openrouter"]
+```
+
+After signing in, open **Playground** and submit a prompt. The routing explanation shows the selected model, eligible alternatives, and any fallback attempts. Use automatic routing or a **prefer** rule to allow fallback.
+
 ## Run locally
 
 Use Python 3.11 or newer and Node.js 20.19+ on Node 20, or 22.12+ on a newer release. Run the two sets of commands in separate terminals, starting each in the Fulcrum project folder. [Vite's Node.js requirements](https://vite.dev/guide/#scaffolding-your-first-vite-project)
@@ -31,6 +47,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
 python -m fulcrum.workspaces migrate
+# First startup only: create the dashboard sign-in.
 python -m fulcrum.workspaces create-user admin --claim-legacy
 FULCRUM_SESSION_SECURE_COOKIE=false python -m uvicorn fulcrum.main:app --reload
 ```
@@ -52,13 +69,14 @@ Open the URL Vite prints, usually [localhost:5173](http://localhost:5173), and s
 From the repository root, start PostgreSQL, Redis, the backend, and the dashboard, along with Prometheus and Jaeger. Compose provisions separate PostgreSQL roles and runs migrations before starting the API. The API role has data access and is subject to row-level security. Schema changes use the migration role.
 
 ```bash
-docker compose up --build -d
-docker compose exec api python -m fulcrum.workspaces create-user admin --claim-legacy
+docker compose --env-file backend/.env up --build -d
+# First startup only: create the dashboard sign-in after the API starts.
+docker compose --env-file backend/.env exec api python -m fulcrum.workspaces create-user admin --claim-legacy
 ```
 
 Sign in at [Fulcrum](http://localhost:8080). Open [Prometheus](http://localhost:9090) to query metrics or [Jaeger](http://localhost:16686) to find traces for the `fulcrum` service. These ports bind to loopback. The API, Redis, and PostgreSQL are on the Compose network. The dashboard proxies API requests and streams on the same origin.
 
-Compose uses mock generation and local development database passwords. Set `POSTGRES_PASSWORD`, `FULCRUM_MIGRATION_PASSWORD`, and `FULCRUM_DB_PASSWORD` in the Compose environment to supply your own. PostgreSQL's admin password is initialized with the database volume. Set `FULCRUM_WEB_PORT`, `FULCRUM_PROMETHEUS_PORT`, or `FULCRUM_JAEGER_PORT` before starting to change the published ports. `docker compose down` stops the stack and keeps its database, Redis, and Prometheus volumes.
+With the provider settings above, Compose uses the three live providers. Running Compose with its default environment uses mock generation and local development database passwords. Set `POSTGRES_PASSWORD`, `FULCRUM_MIGRATION_PASSWORD`, and `FULCRUM_DB_PASSWORD` in the Compose environment to supply your own. PostgreSQL's admin password is initialized with the database volume. Set `FULCRUM_WEB_PORT`, `FULCRUM_PROMETHEUS_PORT`, or `FULCRUM_JAEGER_PORT` before starting to change the published ports. `docker compose down` stops the stack and keeps its database, Redis, and Prometheus volumes.
 
 ## Metrics and tracing
 
@@ -158,6 +176,12 @@ Set `FULCRUM_REDIS_URL=redis://127.0.0.1:6379/0` to enable rate limits and share
 Redis enforces both scopes atomically using fixed one-minute windows. Fulcrum counts one request at the workspace API and reserves estimated input plus maximum output before each generation attempt, including retries and fallbacks. It settles the reservation against reported usage when available and keeps the estimate when usage is unknown. An exceeded limit returns `429` with `Retry-After` when another window can admit the request. With Redis configured, an outage returns `503` for rate-limited traffic. Signed-in owners can still manage membership and revoke keys during a Redis outage. New sign-ins receive `503` while Redis is unavailable.
 
 ## Run checks
+
+With all three provider keys configured, run the following from `backend/` to see each provider serve a live answer after two injected primary failures. The test uses a temporary workspace so request history and routing rules in your workspace are unaffected.
+
+```bash
+FULCRUM_RUN_LIVE_PROVIDER_FALLBACK=1 python -m pytest -q tests/test_three_provider_fallback.py -k live
+```
 
 From `backend/` with the virtual environment active, run `python -m pytest`. Set `FULCRUM_TEST_REDIS_URL` to include the Redis integration tests. To include the row-level security test, install the PostgreSQL extra and set `FULCRUM_TEST_POSTGRES_URL` to a test database. Its role needs permission to create a test schema and must be subject to row-level security. From `frontend/` after installing dependencies, run `npm test` and `npm run build`. After installing the Python SDK, run `python -m unittest discover -s sdk/python/tests` from the repository root. From `sdk/typescript/`, run `npm ci` and `npm test`.
 
@@ -261,7 +285,7 @@ The CPU-only server can use the same cached Ollama models. Run the live tests in
 
 ## Model catalog
 
-The bundled `backend/fulcrum/model_catalog/models.toml` has entries for OpenAI, Anthropic, Gemini, Groq, DeepSeek, Together AI, Ollama, and mock models. Only the two mock entries are enabled by default. Each entry uses a stable `provider:name` key and a separate `provider_model` for the exact name the provider expects.
+The bundled `backend/fulcrum/model_catalog/models.toml` has entries for OpenAI, Anthropic, Gemini, Groq, OpenRouter, DeepSeek, Together AI, Ollama, and mock models. Only the two mock entries are enabled by default. Each entry uses a stable `provider:name` key and a separate `provider_model` for the exact name the provider expects.
 
 To customize the catalog, copy the bundled file to `backend/models.toml` and set `FULCRUM_MODEL_CATALOG_PATH=./models.toml` in `backend/.env`. Edit or add a `[models."provider:name"]` table, then reload the catalog. The loader reports invalid fields against the model ID. The override is a complete catalog file.
 
@@ -281,6 +305,76 @@ print(catalog.performance_for("mock:fast", TaskType.CODING, ComplexityLevel.HARD
 Quality uses a score for the exact task and complexity when configured, then the default for that task. A missing task score returns an unknown value. Zero is a valid score.
 
 Record benchmark or telemetry summaries with `MeasuredPerformanceStore.record()`. Create the store with the configured SQLAlchemy engine and catalog, and call `initialize()` once during setup to create the measurements table. Each reading includes a value and sample count and is scoped to the registry ID, provider model, task, and complexity. The catalog file keeps its original estimates. Pass `store.latest(model_id, task, complexity)` to `catalog.performance_for(..., measurements=...)` to resolve the effective values. By default, the latest latency summary needs 20 samples and the latest quality summary needs five. Callers can override both minimums, and each result reports its source and measured sample count.
+
+## Use a Gemini free-tier project
+
+Add these settings to the ignored `backend/.env` for local development. For Docker Compose, put them in the ignored `.env` at the repository root and run `docker compose up -d --build api`. Use a key from the free-tier project that owns the quotas.
+
+```dotenv
+FULCRUM_GEMINI_API_KEY=your_project_key
+FULCRUM_GEMINI_FREE_TIER=true
+FULCRUM_ROUTING_AVAILABLE_PROVIDERS=["gemini"]
+```
+
+The preset enables the six bundled entries and estimates $0 for their input and output tokens. Google applies the project's quotas and billing settings. Use `["mock","gemini"]` to also allow mock models. A custom `FULCRUM_MODEL_CATALOG_PATH` supplies its own enablement and pricing.
+
+| Fulcrum alias | Google API model ID |
+| --- | --- |
+| `gemini:hydrogen` | `gemini-4-hydrogen` |
+| `gemini:3.8-flash` | `gemini-3.8-flash` |
+| `gemini:3.6-flash` | `gemini-3.6-flash` |
+| `gemini:3.5-flash-lite` | `gemini-3.5-flash-lite` |
+| `gemini:flash-lite` | `gemini-3.1-flash-lite` |
+| `gemini:gemma-4-26b` | `gemma-4-26b-a4b-it` |
+
+Run the live smoke test from `backend/` with the virtual environment active. It checks Google's model metadata and sends one generation request per model through Fulcrum's OpenAI-compatible endpoint.
+
+```bash
+FULCRUM_RUN_LIVE_GEMINI_TEST=1 python -m pytest -q tests/test_gemini_generation.py -k live
+```
+
+## Add Groq to free-tier routing
+
+Alongside the Gemini settings, add the following to the ignored `backend/.env` for local development or the ignored repository-root `.env` for Compose.
+
+```dotenv
+FULCRUM_GROQ_API_KEY=your_project_key
+FULCRUM_GROQ_FREE_TIER=true
+FULCRUM_ROUTING_AVAILABLE_PROVIDERS=["gemini","groq"]
+```
+
+The Groq preset enables the three chat models listed on the Free Plan and estimates $0 in token costs. Groq applies the limits and billing settings on your organization. Add `"mock"` to the provider list if you also want simulated responses.
+
+| Fulcrum alias | Groq API model ID |
+| --- | --- |
+| `groq:gpt-oss-20b` | `openai/gpt-oss-20b` |
+| `groq:gpt-oss-120b` | `openai/gpt-oss-120b` |
+| `groq:qwen3.8-27b` | `qwen/qwen3.8-27b` (preview) |
+
+For automatic fallback, route in auto mode or use a **prefer** rule. A **force** rule restricts execution to the specified model.
+
+With both keys installed, run `FULCRUM_RUN_LIVE_GROQ_FALLBACK=1 python -m pytest -q tests/test_groq_fallback.py` from `backend/` to exercise both directions. The test injects controlled primary failures and sends real requests to the fallback providers.
+
+## Add OpenRouter free text models
+
+Set the following in the ignored `backend/.env` or the ignored repository-root `.env` for Docker Compose.
+
+```dotenv
+FULCRUM_OPENROUTER_API_KEY=your_openrouter_key
+FULCRUM_OPENROUTER_FREE_TIER=true
+FULCRUM_ROUTING_AVAILABLE_PROVIDERS=["gemini","groq","openrouter"]
+```
+
+The preset enables four text-only chat models. Fulcrum requires a named `:free` variant and sends a zero price limit for prompt tokens, completion tokens, and per-request fees. OpenRouter controls availability and free request limits.
+
+| Fulcrum alias | OpenRouter API model ID |
+| --- | --- |
+| `openrouter:flint-v1.1` | `recursive/flint-v1.1:free` |
+| `openrouter:lfm-3-1.7b` | `liquid/lfm-3-1.7b:free` |
+| `openrouter:nemotron-lightning` | `nvidia/nemotron-3.5-lightning:free` |
+| `openrouter:nemotron-ultra` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+
+Run `FULCRUM_RUN_LIVE_OPENROUTER_TEST=1 python -m pytest -q tests/test_openrouter_provider.py -k live` from `backend/` to verify each model through Fulcrum.
 
 ## Preview a routing decision
 
@@ -390,6 +484,7 @@ Enable each intended model in the [model catalog](#model-catalog) and include it
 | Anthropic | `FULCRUM_ANTHROPIC_API_KEY` |
 | Gemini | `FULCRUM_GEMINI_API_KEY` |
 | Groq | `FULCRUM_GROQ_API_KEY` |
+| OpenRouter | `FULCRUM_OPENROUTER_API_KEY` |
 | DeepSeek | `FULCRUM_DEEPSEEK_API_KEY` |
 | Together AI | `FULCRUM_TOGETHER_API_KEY` |
 

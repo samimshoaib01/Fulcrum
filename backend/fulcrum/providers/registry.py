@@ -8,6 +8,7 @@ from .gemini import GeminiProvider
 from .mock import MockProvider
 from .ollama import OllamaProvider
 from .openai import ChatCompletionsProvider, OpenAIProvider
+from .openrouter import OpenRouterProvider
 from .types import LLMProvider
 
 
@@ -22,6 +23,7 @@ def make_providers(settings: Settings, client: httpx2.AsyncClient) -> dict[Provi
         (Provider.OPENAI, settings.openai_api_key, OpenAIProvider),
         (Provider.ANTHROPIC, settings.anthropic_api_key, AnthropicProvider),
         (Provider.GEMINI, settings.gemini_api_key, GeminiProvider),
+        (Provider.OPENROUTER, settings.openrouter_api_key, OpenRouterProvider),
     )
     for name, key, adapter in native:
         if key and key.get_secret_value().strip():

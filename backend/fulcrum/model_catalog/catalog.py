@@ -17,6 +17,7 @@ class Provider(StrEnum):
     ANTHROPIC = "anthropic"
     GEMINI = "gemini"
     GROQ = "groq"
+    OPENROUTER = "openrouter"
     DEEPSEEK = "deepseek"
     TOGETHER = "together"
     OLLAMA = "ollama"
@@ -57,9 +58,15 @@ class ModelSpec(BaseModel):
     quality: dict[TaskType, TaskQuality] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def check_output_limit(self) -> Self:
+    def check_catalog_limits(self) -> Self:
         if self.max_output_tokens > self.context_window_tokens:
             raise ValueError("max_output_tokens exceeds context_window_tokens")
+        if self.provider == Provider.OPENROUTER and (
+            not self.provider_model.endswith(":free")
+            or self.input_usd_per_million_tokens != 0
+            or self.output_usd_per_million_tokens != 0
+        ):
+            raise ValueError("OpenRouter entries must use a :free model ID and zero text token rates")
         return self
 
     def estimated_quality(self, task: TaskType, complexity: ComplexityLevel) -> float | None:
@@ -175,14 +182,31 @@ def load_model_catalog(
     path: str | Path | None = None, *, settings: Settings | None = None
 ) -> ModelCatalog:
     """Load an explicit file, the configured override, or the bundled catalog."""
-    if path is None:
+    override = Path(path) if path is not None else None
+    free_tier_providers: set[Provider] = set()
+    if override is None:
         config = settings if settings is not None else Settings()
         override = config.model_catalog_path
-    else:
-        override = Path(path)
+        if override is None:
+            free_tier_providers = {
+                provider for provider, enabled in (
+                    (Provider.GEMINI, config.gemini_free_tier),
+                    (Provider.GROQ, config.groq_free_tier),
+                    (Provider.OPENROUTER, config.openrouter_free_tier),
+                ) if enabled
+            }
     source = override if override is not None else files(__package__).joinpath("models.toml")
     try:
         with source.open("rb") as stream:
-            return ModelCatalog.model_validate(tomllib.load(stream, parse_float=Decimal))
+            catalog = ModelCatalog.model_validate(tomllib.load(stream, parse_float=Decimal))
     except (OSError, ValueError) as error:
         raise CatalogError(f"Invalid model catalog {source}: {error}") from error
+
+    for model_id, model in catalog.models.items():
+        if model.provider in free_tier_providers:
+            catalog.models[model_id] = model.model_copy(update={
+                "enabled": True,
+                "input_usd_per_million_tokens": Decimal(0),
+                "output_usd_per_million_tokens": Decimal(0),
+            })
+    return catalog

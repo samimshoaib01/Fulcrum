@@ -150,20 +150,23 @@ def _request_id(response: httpx2.Response) -> str | None:
     return response.headers.get("x-request-id") or response.headers.get("request-id")
 
 
-def _check_status(response: httpx2.Response, request_id: str | None) -> None:
-    if not response.is_success:
-        raise ProviderError(
-            _status_error(response.status_code), upstream_status=response.status_code, provider_request_id=request_id,
-            retry_after_seconds=_retry_after(response.headers.get("retry-after")),
-        )
-
-
 class HttpProvider:
     capabilities: frozenset[Capability] = frozenset()
 
     def __init__(self, client: httpx2.AsyncClient, headers: dict[str, str]) -> None:
         self._client = client
         self._headers = headers
+
+    async def _error_kind(self, response: httpx2.Response) -> ErrorKind:
+        return _status_error(response.status_code)
+
+    async def _check_status(self, response: httpx2.Response, request_id: str | None) -> None:
+        if not response.is_success:
+            raise ProviderError(
+                await self._error_kind(response), upstream_status=response.status_code,
+                provider_request_id=request_id,
+                retry_after_seconds=_retry_after(response.headers.get("retry-after")),
+            )
 
     async def _post(
         self, url: str, payload: dict[str, Any], timeout: float
@@ -178,7 +181,7 @@ class HttpProvider:
             raise ProviderError(ErrorKind.UNAVAILABLE) from error
 
         request_id = _request_id(response)
-        _check_status(response, request_id)
+        await self._check_status(response, request_id)
         try:
             body = response.json()
         except ValueError as error:
@@ -196,7 +199,7 @@ class HttpProvider:
                 "POST", url, json=payload, headers=self._headers, timeout=timeout, follow_redirects=False,
             ) as response:
                 request_id = _request_id(response)
-                _check_status(response, request_id)
+                await self._check_status(response, request_id)
                 yield _stream_json(response.aiter_lines(), ndjson), request_id
         except httpx2.TimeoutException as error:
             raise ProviderError(ErrorKind.TIMEOUT, provider_request_id=request_id) from error

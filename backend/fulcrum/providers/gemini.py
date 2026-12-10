@@ -10,6 +10,23 @@ class GeminiProvider(HttpProvider):
     def __init__(self, client: httpx2.AsyncClient, api_key: str) -> None:
         super().__init__(client, {"x-goog-api-key": api_key})
 
+    async def _error_kind(self, response: httpx2.Response) -> ErrorKind:
+        if response.status_code == 503:
+            await response.aread()
+            try:
+                error = as_object(as_object(response.json()).get("error"))
+            except ValueError:
+                error = {}
+            # Google uses 503 for both individual model demand and service-wide failures.
+            message = error.get("message")
+            if (
+                error.get("status") == "UNAVAILABLE"
+                and isinstance(message, str)
+                and "model is currently experiencing high demand" in message.casefold()
+            ):
+                return ErrorKind.MODEL_UNAVAILABLE
+        return await super()._error_kind(response)
+
     @staticmethod
     def _payload(request: GenerationRequest) -> dict:
         payload = {

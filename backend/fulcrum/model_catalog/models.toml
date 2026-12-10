@@ -36,6 +36,70 @@ quality.data_analysis = { default = 0.86 }
 quality.writing = { default = 0.91 }
 quality.summarization = { default = 0.90 }
 
+# Gemini reference prices checked 2026-12-10. The free-tier preset overrides text token prices.
+# https://aistudio.google.com/docs/pricing
+# https://aistudio.google.com/docs/models/gemini-4-hydrogen
+[models."gemini:hydrogen"]
+provider = "gemini"
+provider_model = "gemini-4-hydrogen"
+enabled = false
+capabilities = ["vision", "audio_input", "file_input", "tool_calling", "structured_output", "web_search"]
+context_window_tokens = 1048576
+max_output_tokens = 65536
+input_usd_per_million_tokens = "1.50"
+output_usd_per_million_tokens = "7.50"
+estimated_p95_latency_ms = 2800
+quality.coding = { default = 0.9, hard = 0.84 }
+quality.factual = { default = 0.89 }
+quality.summarization = { default = 0.88 }
+
+# https://aistudio.google.com/docs/models/gemini-3.8-flash
+# Standard paid rates through 2026-12-31 ($1.50 input and $7.50 output from 2027-01-01).
+[models."gemini:3.8-flash"]
+provider = "gemini"
+provider_model = "gemini-3.8-flash"
+enabled = false
+capabilities = ["vision", "audio_input", "file_input", "tool_calling", "structured_output", "web_search"]
+context_window_tokens = 1048576
+max_output_tokens = 65536
+input_usd_per_million_tokens = "0.75"
+output_usd_per_million_tokens = "3.75"
+estimated_p95_latency_ms = 3200
+quality.coding = { default = 0.88, hard = 0.82 }
+quality.factual = { default = 0.89 }
+quality.summarization = { default = 0.87 }
+
+# https://aistudio.google.com/docs/models/gemini-3.6-flash
+# Standard paid rates through 2026-12-31 ($1.50 input and $7.50 output from 2027-01-01).
+[models."gemini:3.6-flash"]
+provider = "gemini"
+provider_model = "gemini-3.6-flash"
+enabled = false
+capabilities = ["vision", "audio_input", "file_input", "tool_calling", "structured_output", "web_search"]
+context_window_tokens = 1048576
+max_output_tokens = 65536
+input_usd_per_million_tokens = "0.75"
+output_usd_per_million_tokens = "3.75"
+estimated_p95_latency_ms = 2600
+quality.coding = { default = 0.85, hard = 0.77 }
+quality.factual = { default = 0.87 }
+quality.summarization = { default = 0.86 }
+
+# https://aistudio.google.com/docs/models/gemini-3.5-flash-lite
+[models."gemini:3.5-flash-lite"]
+provider = "gemini"
+provider_model = "gemini-3.5-flash-lite"
+enabled = false
+capabilities = ["vision", "audio_input", "file_input", "tool_calling", "structured_output", "web_search"]
+context_window_tokens = 1048576
+max_output_tokens = 65536
+input_usd_per_million_tokens = "0.30"
+output_usd_per_million_tokens = "2.50"
+estimated_p95_latency_ms = 1700
+quality.coding = { default = 0.77, hard = 0.65 }
+quality.factual = { default = 0.86 }
+quality.summarization = { default = 0.85 }
+
 # https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite
 # https://ai.google.dev/gemini-api/docs/pricing
 [models."gemini:flash-lite"]
@@ -54,6 +118,22 @@ quality.factual = { default = 0.84 }
 quality.translation = { default = 0.86 }
 quality.summarization = { default = 0.84 }
 
+# https://gemma.ai/deployment/gemini-api/
+# Gemma is served by the Gemini API and has no paid token tier.
+[models."gemini:gemma-4-26b"]
+provider = "gemini"
+provider_model = "gemma-4-26b-a4b-it"
+enabled = false
+capabilities = ["vision", "tool_calling", "web_search"]
+context_window_tokens = 262144
+max_output_tokens = 32768
+input_usd_per_million_tokens = "0"
+output_usd_per_million_tokens = "0"
+estimated_p95_latency_ms = 2400
+quality.coding = { default = 0.78, hard = 0.65 }
+quality.factual = { default = 0.80 }
+quality.summarization = { default = 0.82 }
+
 # https://console.groq.com/docs/model/openai/gpt-oss-20b
 [models."groq:gpt-oss-20b"]
 provider = "groq"
@@ -69,6 +149,98 @@ quality.coding = { default = 0.71, hard = 0.60 }
 quality.factual = { default = 0.80 }
 quality.math = { default = 0.75, hard = 0.64 }
 quality.summarization = { default = 0.76 }
+
+# https://console.groq.com/docs/model/openai/gpt-oss-120b
+[models."groq:gpt-oss-120b"]
+provider = "groq"
+provider_model = "openai/gpt-oss-120b"
+enabled = false
+capabilities = ["tool_calling", "structured_output", "web_search"]
+context_window_tokens = 131072
+max_output_tokens = 65536
+input_usd_per_million_tokens = "0.33"
+output_usd_per_million_tokens = "0.71"
+estimated_p95_latency_ms = 1500
+quality.coding = { default = 0.86, hard = 0.80 }
+quality.factual = { default = 0.86 }
+quality.math = { default = 0.86, hard = 0.80 }
+quality.summarization = { default = 0.84 }
+
+# Preview model with Free Plan quotas.
+# https://console.groq.com/docs/model/qwen/qwen3.8-27b
+[models."groq:qwen3.8-27b"]
+provider = "groq"
+provider_model = "qwen/qwen3.8-27b"
+enabled = false
+capabilities = ["vision", "tool_calling", "structured_output"]
+context_window_tokens = 131072
+max_output_tokens = 16384
+input_usd_per_million_tokens = "0.80"
+output_usd_per_million_tokens = "4.00"
+estimated_p95_latency_ms = 1700
+quality.coding = { default = 0.85, hard = 0.78 }
+quality.factual = { default = 0.84 }
+quality.math = { default = 0.84, hard = 0.77 }
+quality.summarization = { default = 0.83 }
+
+# OpenRouter text-only free variants verified 2026-12-10.
+# https://openrouter.ai/api/v1/models
+[models."openrouter:flint-v1.1"]
+provider = "openrouter"
+provider_model = "recursive/flint-v1.1:free"
+enabled = false
+capabilities = []
+context_window_tokens = 262144
+max_output_tokens = 235929
+input_usd_per_million_tokens = "0"
+output_usd_per_million_tokens = "0"
+estimated_p95_latency_ms = 6500
+quality.factual = { default = 0.85 }
+quality.coding = { default = 0.83, hard = 0.75 }
+quality.writing = { default = 0.85 }
+
+[models."openrouter:lfm-3-1.7b"]
+provider = "openrouter"
+provider_model = "liquid/lfm-3-1.7b:free"
+enabled = false
+capabilities = []
+context_window_tokens = 262144
+max_output_tokens = 8192
+input_usd_per_million_tokens = "0"
+output_usd_per_million_tokens = "0"
+estimated_p95_latency_ms = 1800
+quality.factual = { default = 0.72 }
+quality.coding = { default = 0.61, hard = 0.42 }
+quality.summarization = { default = 0.73 }
+
+[models."openrouter:nemotron-lightning"]
+provider = "openrouter"
+provider_model = "nvidia/nemotron-3.5-lightning:free"
+enabled = false
+capabilities = []
+context_window_tokens = 1000000
+max_output_tokens = 65536
+input_usd_per_million_tokens = "0"
+output_usd_per_million_tokens = "0"
+estimated_p95_latency_ms = 3500
+quality.factual = { default = 0.83 }
+quality.coding = { default = 0.80, hard = 0.71 }
+quality.summarization = { default = 0.83 }
+
+[models."openrouter:nemotron-ultra"]
+provider = "openrouter"
+provider_model = "nvidia/nemotron-3-ultra-550b-a55b:free"
+enabled = false
+capabilities = []
+context_window_tokens = 1000000
+max_output_tokens = 65536
+input_usd_per_million_tokens = "0"
+output_usd_per_million_tokens = "0"
+estimated_p95_latency_ms = 6000
+quality.factual = { default = 0.88 }
+quality.coding = { default = 0.87, hard = 0.82 }
+quality.math = { default = 0.88, hard = 0.81 }
+quality.summarization = { default = 0.86 }
 
 # https://api-docs.deepseek.com/quick_start/pricing/
 # Use the published peak rates for cache-miss input and output.
