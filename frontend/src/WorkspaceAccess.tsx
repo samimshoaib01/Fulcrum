@@ -84,22 +84,23 @@ export function WorkspaceAccess({ children }: { children: (workspaces: Workspace
   return <>
     {workspaces && children(workspaces, setWorkspaces, () => { void signOut(); })}
     {(!workspaces || error) && <section className="workspace-access trace-panel">
-      {!workspaces && <h1>{signedOut ? "Sign in to Fulcrum" : "Fulcrum"}</h1>}
+      {!workspaces && <h1>{signedOut && !demoEnabled ? "Sign in to Fulcrum" : "Fulcrum"}</h1>}
       {error && <p className="request-error" role="alert">{error}</p>}
       {signedOut ? <>
+        {demoEnabled && <div className="workspace-demo">
+          <button className="request-button primary" type="button" disabled={busy !== null} onClick={() => void startDemo()}>
+            {busy === "demo" ? "Opening demo…" : "Try demo"} <span aria-hidden="true">→</span>
+          </button>
+          <p>Explore live model routing in a two-hour workspace. No account needed.</p>
+        </div>}
         <form className="workspace-access-form" onSubmit={login}>
+          {demoEnabled && <h2>Sign in to your account</h2>}
           <label>Username<input name="username" autoComplete="username" required maxLength={64} /></label>
           <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
-          <button className="request-button primary" disabled={busy !== null}>
+          <button className={`request-button ${demoEnabled ? "secondary" : "primary"}`} disabled={busy !== null}>
             {busy === "login" ? "Signing in…" : "Sign in"}
           </button>
         </form>
-        {demoEnabled && <div className="workspace-demo">
-          <button className="request-button secondary" type="button" disabled={busy !== null} onClick={() => void startDemo()}>
-            {busy === "demo" ? "Opening demo…" : "Try live demo"}
-          </button>
-          <p>Explore Fulcrum with live models in your own two-hour workspace.</p>
-        </div>}
       </> : !workspaces && (error
         ? <button className="request-button secondary" onClick={() => void load()}>Retry</button>
         : <p role="status">Checking session…</p>)}
