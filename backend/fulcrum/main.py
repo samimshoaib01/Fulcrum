@@ -10,6 +10,7 @@ from fulcrum.config import Settings
 from fulcrum.execution import ModelExecutor, ProviderCircuitBreaker, RetryPolicy
 from fulcrum.experiments.api import api as experiments_api
 from fulcrum.model_catalog import Provider, load_model_catalog
+from fulcrum.overview.api import OverviewUpdates, api as overview_api
 from fulcrum.prompt_analysis import create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
 from fulcrum.routing import ModelRouter
@@ -19,6 +20,7 @@ from fulcrum.storage.billing import BillingStore
 from fulcrum.storage.database import check_connection, make_engine
 from fulcrum.storage.experiments import ExperimentStore
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
+from fulcrum.storage.overview import OverviewStore
 from fulcrum.storage.routing_history import RoutingHistoryStore
 from fulcrum.storage.routing_rules import RoutingRuleStore
 
@@ -31,6 +33,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.database_engine = engine
         try:
             catalog = load_model_catalog(settings=active_settings)
+            app.state.model_catalog = catalog
+            app.state.overview_store = OverviewStore(engine)
+            app.state.overview_updates = OverviewUpdates()
             providers = {Provider(name) for name in active_settings.routing_available_providers}
             app.state.model_router = ModelRouter(catalog, providers)
             app.state.performance_store = MeasuredPerformanceStore(engine, catalog)
@@ -72,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routing_api)
     app.include_router(billing_api)
     app.include_router(experiments_api)
+    app.include_router(overview_api)
 
     @app.get(
         "/health",

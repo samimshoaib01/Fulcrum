@@ -193,6 +193,22 @@ An explicit `min_quality` applies at every plausible complexity level. If differ
 
 The preview returns `no_eligible_models` with an empty fallback list when every candidate fails a requirement. The rejections indicate which requirement to review. An underspecified prompt such as “Fix my code” returns `needs_clarification`. Invalid request fields return HTTP 422.
 
+## Monitor live routing
+
+The React app opens on **Overview**. It shows the latest requests, provider adapters and circuit states, request volume by outcome, and completed traffic by served model. Select an adapter to inspect its enabled models, attempt counts, and last error. Select a request to open its detailed routing trace. Circuit health is observed by the backend worker and starts as **Awaiting traffic**.
+
+The dashboard opens one SSE connection to `GET /overview/live?range=24h`. A `snapshot` event contains the latest request rows and provider health. A `traffic` event contains zero-filled UTC buckets and served-model counts. Supported ranges are `1h`, `24h`, and `7d`. The current bucket is partial. After a reconnect, the stream sends the latest state again. Request and provider snapshots refresh when local routing changes and periodically to pick up updates from other workers.
+
+Use `GET /overview/traffic?range=24h` to retrieve the aggregated history as JSON. The separate traffic endpoint and the SSE stream use the same buckets.
+
+## Browse requests and try the Playground
+
+Open **Requests** in the React app to browse generation history. Filter by task, difficulty, outcome, or the model that served the answer. A request detail shows the initial choice, the served model, scored and rejected candidates, rule effects, and the sequence of retries or fallbacks. You can also update feedback on a completed request. History keeps routing metadata and attempt records. Prompt and answer text stay out of history.
+
+**Playground** compares all four routing preferences using the same prompt analysis and generation adapters. Choose a preference to inspect its candidate scores or generate with that preference. Optional settings include an output limit, a request budget, a quality floor, and saved rule or billing IDs. Comparing routes previews selection. Generating runs the provider pipeline and saves a request where possible.
+
+The corresponding API routes are `GET /routing/requests` and `POST /routing/compare`. Pass the history response's `next_cursor` as `before` to fetch the next page, keeping the same filters.
+
 ## Save routing rules
 
 Create an ordered rule set with `POST /routing/rule-sets`. A rule can match a task, a complexity level, or both. Leave out `when` for a rule that applies to every classifiable request. A complexity condition applies when that level is the only plausible one.

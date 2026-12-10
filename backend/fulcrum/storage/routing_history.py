@@ -3,11 +3,11 @@ from enum import StrEnum
 from math import ceil
 from statistics import median
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Index, Integer, MetaData, String, Table, inspect, select
+from pydantic import BaseModel, ConfigDict, field_validator
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Index, Integer, MetaData, String, Table, inspect, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
@@ -32,18 +32,38 @@ class FeedbackUpdate(BaseModel):
     rating: Rating | None
 
 
-class RequestHistory(BaseModel):
+RequestStatus = Literal["pending", "completed", "failed", "no_eligible_models", "needs_clarification"]
+
+
+class RequestSummary(BaseModel):
     id: UUID
     created_at: datetime
     status: str
     task: TaskType
     complexity: ComplexityLevel
-    routing: dict[str, Any]
     served_model_id: str | None
+    feedback: Rating | None
+
+    @field_validator("created_at")
+    @classmethod
+    def utc_timestamp(cls, value: datetime) -> datetime:
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+class RequestHistory(RequestSummary):
+    routing: dict[str, Any]
     served_provider_model: str | None
     attempts: list[dict[str, Any]]
     error: dict[str, Any] | None
-    feedback: Rating | None
+
+
+class RequestPage(BaseModel):
+    items: list[RequestSummary]
+    next_cursor: UUID | None = None
+
+
+class UnknownHistoryCursor(LookupError):
+    pass
 
 
 class FeedbackUnavailable(ValueError):
@@ -81,6 +101,7 @@ _recent_served = Index(
     "ix_routing_history_recent_served", _history.c.task, _history.c.complexity, _history.c.served_model_id,
     _history.c.served_provider_model, _history.c.status, _history.c.created_at,
 )
+_history_order = Index("ix_routing_history_order", _history.c.created_at, _history.c.id)
 
 
 class RoutingHistoryStore:
@@ -98,6 +119,7 @@ class RoutingHistoryStore:
                     connection.execute(CreateTable(table, if_not_exists=True))
                 connection.execute(CreateIndex(_state_by_task, if_not_exists=True))
                 connection.execute(CreateIndex(_recent_served, if_not_exists=True))
+                connection.execute(CreateIndex(_history_order, if_not_exists=True))
             self._initialized = True
 
     def begin(
@@ -149,11 +171,37 @@ class RoutingHistoryStore:
             entry = connection.execute(select(_history).where(_history.c.id == str(request_id))).mappings().first()
         if entry is None:
             return None
-        result = RequestHistory.model_validate(entry)
-        # SQLite returns a naive value for this UTC timestamp.
-        if result.created_at.tzinfo is None:
-            result.created_at = result.created_at.replace(tzinfo=timezone.utc)
-        return result
+        return RequestHistory.model_validate(entry)
+
+    def list_requests(
+        self, *, limit: int, before: UUID | None = None, task: TaskType | None = None,
+        complexity: ComplexityLevel | None = None, status: RequestStatus | None = None,
+        served_model_id: str | None = None,
+    ) -> RequestPage:
+        columns = _history.c
+        with self._engine.connect() as connection:
+            exists = self._initialized or inspect(connection).has_table(_history.name)
+            boundary = None
+            if before is not None:
+                if exists:
+                    boundary = connection.execute(select(columns.created_at, columns.id).where(
+                        columns.id == str(before),
+                    )).first()
+                if boundary is None:
+                    raise UnknownHistoryCursor
+            if not exists:
+                return RequestPage(items=[])
+
+            query = select(columns.id, columns.created_at, columns.status, columns.task,
+                           columns.complexity, columns.served_model_id, columns.feedback)
+            filters = {columns.task: task, columns.complexity: complexity,
+                       columns.status: status, columns.served_model_id: served_model_id}
+            query = query.where(*(column == value for column, value in filters.items() if value is not None))
+            if boundary is not None:
+                query = query.where(tuple_(columns.created_at, columns.id) < tuple_(boundary.created_at, boundary.id))
+            rows = connection.execute(query.order_by(columns.created_at.desc(), columns.id.desc()).limit(limit + 1))
+            items = [RequestSummary.model_validate(row) for row in rows.mappings()]
+        return RequestPage(items=items[:limit], next_cursor=items[limit - 1].id if len(items) > limit else None)
 
     def has_history(self) -> bool:
         return self._initialized or inspect(self._engine).has_table(_history.name)

@@ -1,10 +1,11 @@
 import logging
 from decimal import Decimal
+from functools import cache
 from time import perf_counter
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
@@ -14,16 +15,19 @@ from fulcrum.billing.api import RequestBudget, require_profile
 from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
 from fulcrum.experiments.api import assign_subject
 from fulcrum.experiments.types import Assignment, Exposure
-from fulcrum.prompt_analysis import AttachmentKind, PromptAnalysis, PromptAnalyzer
+from fulcrum.prompt_analysis import AttachmentKind, ComplexityLevel, PromptAnalysis, PromptAnalyzer, TaskType
 from fulcrum.providers.types import ErrorKind, Message, estimate_text_tokens
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
-from fulcrum.storage.routing_history import FeedbackUnavailable, FeedbackUpdate, RequestHistory, RoutingHistoryStore
+from fulcrum.storage.routing_history import (
+    FeedbackUnavailable, FeedbackUpdate, RequestHistory, RequestPage, RequestStatus, RoutingHistoryStore,
+    UnknownHistoryCursor,
+)
 from fulcrum.storage.routing_rules import RoutingRuleStore, UnknownRuleModel
 
 from .learning import ThompsonExploration
 from .router import ModelRouter
 from .rules import RoutingRules, SavedRuleSet
-from .types import RoutingDecision, RoutingOptions
+from .types import Preference, RoutingDecision, RoutingOptions
 
 
 api = APIRouter(prefix="/routing", tags=["routing"])
@@ -112,13 +116,14 @@ def replace_rule_set(rule_set_id: UUID, body: RoutingRules, request: Request) ->
     return saved
 
 
-def _plan(
+def _plans(
     body: RoutingPreviewRequest,
     request: Request,
     model_router: ModelRouter,
+    preferences: tuple[Preference, ...],
     exploration: ThompsonExploration | None = None,
     assignment: Assignment | None = None,
-) -> RoutingPreview:
+) -> list[RoutingPreview]:
     analyzer: PromptAnalyzer = request.app.state.prompt_analyzer
     store: MeasuredPerformanceStore = request.app.state.performance_store
     history: RoutingHistoryStore = request.app.state.routing_history_store
@@ -140,33 +145,41 @@ def _plan(
         except SQLAlchemyError:
             logger.warning("Routing feedback state is unavailable.")
 
+    options = [body.model_copy(update={"preference": preference}) for preference in preferences]
     try:
         lookup = store.lookup(history) if not analysis.needs_clarification else None
         available = lookup is not None
-        decision = model_router.route(
-            analysis, input_tokens, body, measurements=lookup,
+        if lookup is not None and len(preferences) > 1:
+            lookup = cache(lookup)
+        decisions = [model_router.route(
+            analysis, input_tokens, option, measurements=lookup,
             rules=rules, learning=learning, exploration=exploration,
             fixed_model_id=assignment.arm.fixed_model_id if assignment else None,
-        )
+        ) for option in options]
     except SQLAlchemyError:
         available = False
-        decision = model_router.route(
-            analysis, input_tokens, body, rules=rules, learning=learning, exploration=exploration,
+        decisions = [model_router.route(
+            analysis, input_tokens, option, rules=rules, learning=learning, exploration=exploration,
             fixed_model_id=assignment.arm.fixed_model_id if assignment else None,
-        )
+        ) for option in options]
 
-    return RoutingPreview(
+    return [RoutingPreview(
         analysis=analysis,
         decision=decision,
         input_tokens_source="estimate" if body.input_tokens is None else "provided",
         measurements_available=available,
         rule_set_id=body.rule_set_id,
-    )
+    ) for decision in decisions]
 
 
 @api.post("/preview")
 def preview(body: RoutingPreviewRequest, request: Request) -> RoutingPreview:
-    return _plan(body, request, request.app.state.model_router)
+    return _plans(body, request, request.app.state.model_router, (body.preference,))[0]
+
+
+@api.post("/compare")
+def compare_routes(body: RoutingPreviewRequest, request: Request) -> list[RoutingPreview]:
+    return _plans(body, request, request.app.state.generation_router, tuple(Preference))
 
 
 @api.get("/provider-health")
@@ -185,6 +198,22 @@ def request_history(request_id: UUID, request: Request) -> RequestHistory:
     if history is None:
         raise HTTPException(status_code=404, detail="Routing request was not found.")
     return history
+
+
+@api.get("/requests")
+def list_requests(
+    request: Request, limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    before: UUID | None = None, task: TaskType | None = None, complexity: ComplexityLevel | None = None,
+    status: RequestStatus | None = None, served_model_id: Annotated[str | None, Query(max_length=200)] = None,
+) -> RequestPage:
+    store: RoutingHistoryStore = request.app.state.routing_history_store
+    try:
+        return store.list_requests(limit=limit, before=before, task=task, complexity=complexity,
+                                   status=status, served_model_id=served_model_id)
+    except UnknownHistoryCursor as error:
+        raise HTTPException(status_code=404, detail="Request history cursor was not found.") from error
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="Routing history is unavailable.") from error
 
 
 @api.put("/requests/{request_id}/feedback")
@@ -220,9 +249,10 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
     if assignment is not None and assignment.arm.preference is not None:
         body = body.model_copy(update={"preference": assignment.arm.preference})
     exploration = request.app.state.routing_exploration if assignment is None else None
-    plan = await run_in_threadpool(
-        _plan, body, request, request.app.state.generation_router, exploration, assignment,
+    plans = await run_in_threadpool(
+        _plans, body, request, request.app.state.generation_router, (body.preference,), exploration, assignment,
     )
+    plan = plans[0]
     history: RoutingHistoryStore = request.app.state.routing_history_store
     snapshot = plan.model_dump(mode="json")
     if body.billing_profile_id is not None:
@@ -237,6 +267,8 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Routing history is unavailable. Generation did not start.") from error
 
+    updates = request.app.state.overview_updates
+    updates.notify()
     executor: ModelExecutor = request.app.state.model_executor
     budget = None
     if body.billing_profile_id is not None:
@@ -258,6 +290,8 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
         # Return any paid response and leave the original history entry pending.
         history_saved = False
         logger.warning("Could not finalize routing history for request %s", request_id)
+    finally:
+        updates.notify()
     if execution.status == "failed":
         status_by_error = {
             ErrorKind.CIRCUIT_OPEN: 503, ErrorKind.TIMEOUT: 504,
