@@ -33,6 +33,7 @@ services:
       FULCRUM_MIGRATION_PASSWORD: ${FULCRUM_MIGRATION_PASSWORD:-migration-dev}
     volumes:
       - ./deploy/postgres-init.sh:/ops/postgres-init.sh:ro
+      - ./deploy/postgres-init.sql:/ops/postgres-init.sql:ro
     depends_on:
       postgres:
         condition: service_healthy

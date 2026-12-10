@@ -3,8 +3,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import httpx2
-from fastapi import APIRouter, Depends, FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from redis.exceptions import RedisError
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from redis import Redis as SyncRedis
 from redis.asyncio import Redis
@@ -16,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from fulcrum.billing.api import api as billing_api
 from fulcrum.compat.openai import api as openai_api
 from fulcrum.config import Settings
+from fulcrum.deployment import DeploymentHeaders, verify_runtime_database
 from fulcrum.evaluation.api import api as benchmarks_api
 from fulcrum.execution import ModelExecutor, ProviderCircuitBreaker, RetryPolicy
 from fulcrum.execution.admission import GenerationAdmission, GenerationAdmissionMiddleware
@@ -44,6 +46,7 @@ from fulcrum.workspaces.api import (
     api as auth_api, bind_stores, charge_request, keys_api, members_api, require_session,
 )
 from fulcrum.workspaces.store import AccessStore
+from fulcrum.workspaces.migration import SCHEMA_REVISION
 
 
 @dataclass
@@ -67,6 +70,9 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
         app.state.database_engine = engine
         app.state.access_store = AccessStore(engine)
         app.state.session_secure_cookie = active_settings.session_secure_cookie
+        app.state.deployment_hardened = active_settings.deployment_hardened
+        app.state.dashboard_dist_dir = active_settings.dashboard_dist_dir
+        app.state.health_redis = None
         redis = health_redis = None
         app.state.telemetry = telemetry if telemetry is not None else Observability.create(active_settings.otel_enabled)
         app.state.rate_limiter = None
@@ -95,6 +101,11 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
                     RedisBuckets(redis), active_settings.rate_limit_namespace, active_settings.provider_quotas,
                     active_settings.provider_max_inflight, active_settings.generation_timeout_seconds + 5,
                 )
+            if active_settings.deployment_hardened:
+                verify_runtime_database(engine, SCHEMA_REVISION)
+                app.state.health_redis = health_redis
+                if active_settings.dashboard_dist_dir is None or not (active_settings.dashboard_dist_dir / "index.html").is_file():
+                    raise RuntimeError("The built Fulcrum dashboard is required.")
             catalog = load_model_catalog(settings=active_settings)
             invalid_quota_scopes = active_settings.provider_quotas.keys() - (set(Provider) | catalog.models.keys())
             if invalid_quota_scopes:
@@ -106,6 +117,8 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
             with create_prompt_analyzer(active_settings) as analyzer:
                 async with httpx2.AsyncClient() as provider_client:
                     adapters = make_providers(active_settings, provider_client)
+                    if active_settings.free_models_only and set(adapters) != providers:
+                        raise RuntimeError("Configure an API key for every enabled free provider.")
                     app.state.provider_capabilities = {name: adapter.capabilities for name, adapter in adapters.items()}
                     model_ids = frozenset(
                         key for key, model in catalog.enabled_models().items() if model.provider in adapters
@@ -165,6 +178,7 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
     app = FastAPI(title="Fulcrum", lifespan=lifespan)
     app.add_middleware(GenerationAdmissionMiddleware)
     app.add_middleware(InstrumentHTTP)
+    app.add_middleware(DeploymentHeaders)
     app.include_router(auth_api)
     workspace_api = APIRouter(prefix="/workspaces/{workspace_id}", dependencies=[Depends(bind_stores)])
     operations = APIRouter(dependencies=[Depends(charge_request)])
@@ -185,8 +199,33 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
 
     @app.get("/metrics", include_in_schema=False)
     def metrics(request: Request) -> Response:
+        if request.app.state.deployment_hardened:
+            raise HTTPException(404)
         data = generate_latest(request.app.state.telemetry.registry)
         return Response(data, headers={"Content-Type": CONTENT_TYPE_LATEST, "Cache-Control": "no-store"})
+
+    def dashboard_file(request: Request, name: str, *, cached: bool = False) -> FileResponse:
+        directory = request.app.state.dashboard_dist_dir
+        if directory is None:
+            raise HTTPException(404)
+        root = directory.resolve()
+        path = (root / name).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise HTTPException(404)
+        policy = "public, max-age=31536000, immutable" if cached else "no-cache"
+        return FileResponse(path, headers={"Cache-Control": policy})
+
+    @app.get("/", include_in_schema=False)
+    def dashboard(request: Request) -> FileResponse:
+        return dashboard_file(request, "index.html")
+
+    @app.get("/theme.js", include_in_schema=False)
+    def dashboard_theme(request: Request) -> FileResponse:
+        return dashboard_file(request, "theme.js")
+
+    @app.get("/assets/{name}", include_in_schema=False)
+    def dashboard_asset(request: Request, name: str) -> FileResponse:
+        return dashboard_file(request, f"assets/{name}", cached=True)
 
     @app.get(
         "/health",
@@ -200,6 +239,12 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
                 status_code=503,
                 content={"status": "unavailable", "database": "unavailable"},
             )
+        if request.app.state.health_redis is not None:
+            try:
+                request.app.state.health_redis.ping()
+            except RedisError:
+                return JSONResponse({"status": "error", "database": "ok", "redis": "unavailable"}, status_code=503)
+            return {"status": "ok", "database": "ok", "redis": "ok"}
         return {"status": "ok", "database": "ok"}
 
     return app

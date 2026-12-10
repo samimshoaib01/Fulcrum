@@ -13,10 +13,12 @@ class ProviderQuota(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     max_inflight: Annotated[int, Field(ge=1, le=10000)] | None = None
+    requests_per_day: QuotaAmount | None = None
     requests_per_minute: QuotaAmount | None = None
     tokens_per_minute: QuotaAmount | None = None
     request_burst: QuotaAmount | None = None
     token_burst: QuotaAmount | None = None
+    conservative_token_refill: bool = False
 
     @model_validator(mode="after")
     def validate_bursts(self):
@@ -24,6 +26,10 @@ class ProviderQuota(BaseModel):
             raise ValueError("request_burst requires requests_per_minute")
         if self.token_burst is not None and self.tokens_per_minute is None:
             raise ValueError("token_burst requires tokens_per_minute")
+        if self.conservative_token_refill and (
+            self.token_burst is None or self.tokens_per_minute is None or self.token_burst >= self.tokens_per_minute
+        ):
+            raise ValueError("The token burst must be below the token limit for conservative refill")
         return self
 
 
@@ -41,6 +47,9 @@ class Settings(BaseSettings):
     session_secure_cookie: bool = True
     redis_url: SecretStr | None = None
     otel_enabled: bool = False
+    deployment_hardened: bool = False
+    dashboard_dist_dir: Path | None = None
+    free_models_only: bool = False
     rate_limit_namespace: str = Field(default="fulcrum:quota", pattern=r"^[a-zA-Z0-9:_-]{1,100}$")
     workspace_requests_per_minute: int = Field(default=120, ge=1, le=1_000_000_000)
     caller_requests_per_minute: int = Field(default=30, ge=1, le=1_000_000_000)
@@ -86,6 +95,20 @@ class Settings(BaseSettings):
             raise ValueError("Provider quotas require Redis")
         if any(":" in scope and quota.max_inflight is not None for scope, quota in self.provider_quotas.items()):
             raise ValueError("max_inflight belongs to a provider quota scope")
+        if self.free_models_only and (
+            self.model_catalog_path is not None
+            or not self.routing_available_providers
+            or not self.routing_available_providers <= {"gemini", "groq", "openrouter"}
+            or "gemini" in self.routing_available_providers and not self.gemini_free_tier
+            or "groq" in self.routing_available_providers and not self.groq_free_tier
+            or "openrouter" in self.routing_available_providers and not self.openrouter_free_tier
+        ):
+            raise ValueError("Free-only deployments require the bundled Gemini, Groq, and OpenRouter free presets")
+        if self.deployment_hardened and (
+            not self.session_secure_cookie or self.redis_url is None
+            or make_url(self.database_url).get_backend_name() != "postgresql"
+        ):
+            raise ValueError("Hardened deployment requires secure cookies, PostgreSQL, and Redis")
         if self.database_password is not None:
             self.database_url = make_url(self.database_url).set(
                 password=self.database_password.get_secret_value(),

@@ -8,6 +8,9 @@ from .keys import keys
 from .store import metadata, workspaces
 
 
+SCHEMA_REVISION = 3
+
+
 _revisions = Table(
     "fulcrum_schema_revisions", MetaData(),
     Column("version", Integer, primary_key=True),

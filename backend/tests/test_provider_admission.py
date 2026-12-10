@@ -132,3 +132,28 @@ async def test_stream_deadline_closes_with_a_timeout_event():
     assert messages[0]["status"] == 200
     assert b'"code": "timeout"' in messages[-1]["body"]
     assert messages[-1]["more_body"] is False
+
+
+@pytest.mark.anyio
+async def test_daily_quota_counts_retries_and_fallbacks_until_the_rolling_day_expires(redis_url):
+    namespace = f"fulcrum:test:{uuid4().hex}"
+    quotas = {"gemini": ProviderQuota(requests_per_day=2), "gemini:hydrogen": ProviderQuota(requests_per_day=1)}
+    async with Redis.from_url(redis_url) as first, Redis.from_url(redis_url) as second:
+        one = ProviderLimits(RedisBuckets(first), namespace, quotas, concurrency=2, lease_seconds=5)
+        two = ProviderLimits(RedisBuckets(second), namespace, quotas, concurrency=2, lease_seconds=5)
+        failed = await one.acquire("gemini", "gemini:hydrogen", 20)
+        await one.finish(failed, 20, None, dispatched=True)
+        with pytest.raises(RateLimitExceeded) as denied:
+            await two.acquire("gemini", "gemini:hydrogen", 20)
+        assert denied.value.retry_after >= 86_395
+        pending = await two.acquire("gemini", "gemini:3.8-flash", 20)
+        await two.finish(pending, 20, None, dispatched=False)
+        fallback = await two.acquire("gemini", "gemini:3.8-flash", 20)
+        await two.finish(fallback, 20, 20, dispatched=True)
+        with pytest.raises(RateLimitExceeded):
+            await one.acquire("gemini", "gemini:3.6-flash", 20)
+
+        for window in failed.windows:
+            await first.zadd(window.key, {failed.reservation: 0})
+        recovered = await two.acquire("gemini", "gemini:hydrogen", 20)
+        await two.finish(recovered, 20, 20, dispatched=True)

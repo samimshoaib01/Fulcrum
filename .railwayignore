@@ -1,0 +1,13 @@
+.git
+**/.env
+**/.env.*
+**/.venv
+**/node_modules
+**/dist
+**/build
+**/__pycache__
+**/.pytest_cache
+**/*.db*
+**/*.sqlite*
+**/*.key
+**/*.pem

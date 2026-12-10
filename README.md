@@ -64,6 +64,10 @@ npm run dev
 
 Open the URL Vite prints, usually [localhost:5173](http://localhost:5173), and sign in with the account you created. Use the workspace selector to switch or create workspaces. For deployment, serve the dashboard over HTTPS and forward `/auth`, `/workspaces`, and `/health` to FastAPI on the same origin. Keep the default secure cookie setting over HTTPS.
 
+## Deploy on Railway
+
+See the [Railway deployment guide](deploy/RAILWAY.md) for the single-service image, private database setup, and the free-provider quota profile.
+
 ## Run with Docker Compose
 
 From the repository root, start PostgreSQL, Redis, the backend, and the dashboard, along with Prometheus and Jaeger. Compose provisions separate PostgreSQL roles and runs migrations before starting the API. The API role has data access and is subject to row-level security. Schema changes use the migration role.
