@@ -1,14 +1,20 @@
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from math import isfinite
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx2
 
-from fulcrum.prompt_analysis.types import Capability
+if TYPE_CHECKING:
+    from fulcrum.prompt_analysis.types import Capability
 
-from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError, TokenUsage
+from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError, TextSink, TokenUsage
 
 
 def as_object(value: object) -> dict[str, Any]:
@@ -50,7 +56,7 @@ _BLOCKED = {
     "prohibited_content", "spii", "image_safety", "model_armor",
 }
 _LENGTH = {"length", "max_tokens", "max_output_tokens"}
-_STOP = {"stop", "end_turn", "stop_sequence", "completed"}
+_STOP = {"stop", "end_turn", "stop_sequence", "completed", "stop_sequences"}
 
 
 def text_result(
@@ -101,6 +107,57 @@ def _retry_after(value: str | None) -> float | None:
     return max(0, seconds) if isfinite(seconds) else None
 
 
+class StreamText:
+    def __init__(self, emit: TextSink) -> None:
+        self._emit = emit
+        self._parts: list[str] = []
+
+    async def append(self, text: object) -> None:
+        if isinstance(text, str) and text:
+            self._parts.append(text)
+            await self._emit(text)
+
+    def finish(self, reason: object, usage: TokenUsage | None, request_id: str | None) -> GenerationResult:
+        return text_result("".join(self._parts), reason, usage, request_id)
+
+
+async def _payloads(lines: AsyncIterator[str], ndjson: bool) -> AsyncIterator[str]:
+    data: list[str] = []
+    async for line in lines:
+        if ndjson:
+            if line.strip():
+                yield line
+        elif line.startswith("data:"):
+            data.append(line[5:].removeprefix(" "))
+        elif not line and data:
+            yield "\n".join(data)
+            data.clear()
+    if data:
+        yield "\n".join(data)
+
+
+async def _stream_json(lines: AsyncIterator[str], ndjson: bool) -> AsyncIterator[dict[str, Any]]:
+    async for payload in _payloads(lines, ndjson):
+        if payload == "[DONE]":
+            break
+        body = json.loads(payload)
+        if not isinstance(body, dict):
+            raise ValueError("Invalid upstream stream payload")
+        yield body
+
+
+def _request_id(response: httpx2.Response) -> str | None:
+    return response.headers.get("x-request-id") or response.headers.get("request-id")
+
+
+def _check_status(response: httpx2.Response, request_id: str | None) -> None:
+    if not response.is_success:
+        raise ProviderError(
+            _status_error(response.status_code), upstream_status=response.status_code, provider_request_id=request_id,
+            retry_after_seconds=_retry_after(response.headers.get("retry-after")),
+        )
+
+
 class HttpProvider:
     capabilities: frozenset[Capability] = frozenset()
 
@@ -120,14 +177,8 @@ class HttpProvider:
         except httpx2.RequestError as error:
             raise ProviderError(ErrorKind.UNAVAILABLE) from error
 
-        request_id = response.headers.get("x-request-id") or response.headers.get("request-id")
-        if not response.is_success:
-            raise ProviderError(
-                _status_error(response.status_code),
-                upstream_status=response.status_code,
-                provider_request_id=request_id,
-                retry_after_seconds=_retry_after(response.headers.get("retry-after")),
-            )
+        request_id = _request_id(response)
+        _check_status(response, request_id)
         try:
             body = response.json()
         except ValueError as error:
@@ -135,3 +186,21 @@ class HttpProvider:
         if not isinstance(body, dict):
             raise ProviderError(ErrorKind.INVALID_RESPONSE, provider_request_id=request_id)
         return body, request_id
+
+
+    @asynccontextmanager
+    async def _events(self, url: str, payload: dict[str, Any], timeout: float, *, ndjson: bool = False):
+        request_id = None
+        try:
+            async with self._client.stream(
+                "POST", url, json=payload, headers=self._headers, timeout=timeout, follow_redirects=False,
+            ) as response:
+                request_id = _request_id(response)
+                _check_status(response, request_id)
+                yield _stream_json(response.aiter_lines(), ndjson), request_id
+        except httpx2.TimeoutException as error:
+            raise ProviderError(ErrorKind.TIMEOUT, provider_request_id=request_id) from error
+        except httpx2.RequestError as error:
+            raise ProviderError(ErrorKind.UNAVAILABLE, provider_request_id=request_id) from error
+        except ValueError as error:
+            raise ProviderError(ErrorKind.INVALID_RESPONSE, provider_request_id=request_id) from error

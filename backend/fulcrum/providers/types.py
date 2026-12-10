@@ -1,8 +1,12 @@
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
-from fulcrum.prompt_analysis.types import Capability
+if TYPE_CHECKING:
+    from fulcrum.prompt_analysis.types import Capability
 
 
 @dataclass(frozen=True)
@@ -16,12 +20,27 @@ def estimate_text_tokens(text: str) -> int:
     return (len(text.encode("utf-8")) + 3) // 4
 
 
+TextSink = Callable[[str], Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class SamplingOptions:
+    temperature: float | None = None
+    top_p: float | None = None
+
+    def params(self, top_p_key: str = "top_p") -> dict[str, float]:
+        return {name: value for name, value in (
+            ("temperature", self.temperature), (top_p_key, self.top_p),
+        ) if value is not None}
+
+
 @dataclass(frozen=True)
 class GenerationRequest:
     model: str
     messages: tuple[Message, ...]
     max_output_tokens: int
     timeout_seconds: float
+    sampling: SamplingOptions = SamplingOptions()
 
 
 @dataclass(frozen=True)
@@ -58,6 +77,8 @@ class ErrorKind(StrEnum):
     TOKEN_LIMIT_EXCEEDED = "token_limit_exceeded"
     RATE_LIMITER_UNAVAILABLE = "rate_limiter_unavailable"
     CIRCUIT_OPEN = "circuit_open"
+    CLIENT_DISCONNECTED = "client_disconnected"
+    GENERATION_FAILED = "generation_failed"
     PROVIDER_FAILED_IN_REQUEST = "provider_failed_in_request"
 
 
@@ -76,6 +97,8 @@ _ERROR_MESSAGES = {
     ErrorKind.BILLING_UNAVAILABLE: "Billing could not reserve funds for the attempt.",
     ErrorKind.TOKEN_LIMIT_EXCEEDED: "The next attempt exceeds the workspace or caller token limit.",
     ErrorKind.RATE_LIMITER_UNAVAILABLE: "Rate limiting is temporarily unavailable.",
+    ErrorKind.GENERATION_FAILED: "Generation failed unexpectedly.",
+    ErrorKind.CLIENT_DISCONNECTED: "The client disconnected before generation finished.",
     ErrorKind.CIRCUIT_OPEN: "The provider circuit is open or a recovery probe is already running.",
     ErrorKind.PROVIDER_FAILED_IN_REQUEST: "A previous attempt in this request already exhausted retries with this provider.",
 }

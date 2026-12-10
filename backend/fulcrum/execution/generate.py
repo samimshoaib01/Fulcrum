@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from random import uniform
@@ -17,6 +17,8 @@ from fulcrum.providers.types import (
     LLMProvider,
     Message,
     ProviderError,
+    SamplingOptions,
+    TextSink,
     TokenUsage,
     estimate_text_tokens,
 )
@@ -25,6 +27,9 @@ from fulcrum.routing import RoutingDecision
 from .budget import AttemptBudget, BudgetLimit, BudgetUnavailable
 from .health import PROVIDER_FAILURES, ProviderCircuitBreaker, ProviderHealth
 from .limits import AttemptTokenQuota, RateLimitExceeded, RateLimiterUnavailable
+
+
+StreamSink = Callable[[str, str], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -120,6 +125,7 @@ class ModelExecutor:
     async def generate(
         self, decision: RoutingDecision, messages: tuple[Message, ...], *,
         budget: AttemptBudget | None = None, token_quota: AttemptTokenQuota | None = None,
+        sampling: SamplingOptions = SamplingOptions(), on_text: StreamSink | None = None,
     ) -> ExecutionResult:
         if decision.status != "selected":
             return ExecutionResult(status=decision.status)
@@ -134,6 +140,7 @@ class ModelExecutor:
         attempts: list[GenerationAttempt] = []
         failed_providers: set[Provider] = set()
         failure = None
+        exposed_text = False
 
         for model_id in (decision.selected_model_id, *decision.fallback_model_ids):
             model = self._catalog.get(model_id)
@@ -155,13 +162,19 @@ class ModelExecutor:
 
                 request = GenerationRequest(
                     model.provider_model, messages, decision.max_output_tokens,
-                    min(seconds_left, self._attempt_timeout),
+                    min(seconds_left, self._attempt_timeout), sampling,
                 )
                 billing_estimate = model.estimate_token_cost(billing_inputs, request.max_output_tokens) if budget else reserved
+                async def emit(text: str) -> None:
+                    nonlocal exposed_text
+                    if text and on_text is not None:
+                        exposed_text = True
+                        await on_text(model_id, text)
+
                 attempted, result = await self._attempt(
                     model_id, model, provider, request, number, backoff,
                     budget=budget, estimate=billing_estimate, deadline=deadline,
-                    token_quota=token_quota, token_estimate=token_estimate,
+                    token_quota=token_quota, token_estimate=token_estimate, emit=emit if on_text is not None else None,
                 )
                 attempts.append(attempted)
                 if result is not None:
@@ -172,7 +185,7 @@ class ModelExecutor:
 
                 failure = attempted.error
                 assert failure is not None
-                if failure.kind in {
+                if exposed_text or failure.kind in {
                     ErrorKind.BILLING_UNAVAILABLE, ErrorKind.TOKEN_LIMIT_EXCEEDED, ErrorKind.RATE_LIMITER_UNAVAILABLE,
                 }:
                     return _failed(attempts, failure)
@@ -241,6 +254,7 @@ class ModelExecutor:
         deadline: float,
         token_quota: AttemptTokenQuota | None,
         token_estimate: int,
+        emit: TextSink | None,
     ) -> tuple[GenerationAttempt, GenerationResult | None]:
         permit, retry_after = self._circuits.acquire(model.provider)
         if permit is None:
@@ -301,7 +315,11 @@ class ModelExecutor:
                 ), None
             try:
                 with anyio.fail_after(min(request.timeout_seconds, seconds_left)):
-                    result = await provider.generate(request)
+                    stream = getattr(provider, "stream", None)
+                    if emit is not None and stream is not None:
+                        result = await stream(request, emit)
+                    else:
+                        result = await provider.generate(request)
             except TimeoutError as error:
                 raise ProviderError(ErrorKind.TIMEOUT) from error
         except ProviderError as error:

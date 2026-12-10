@@ -11,6 +11,7 @@ from redis.asyncio.retry import Retry
 from sqlalchemy.exc import SQLAlchemyError
 
 from fulcrum.billing.api import api as billing_api
+from fulcrum.compat.openai import api as openai_api
 from fulcrum.config import Settings
 from fulcrum.evaluation.api import api as benchmarks_api
 from fulcrum.execution import ModelExecutor, ProviderCircuitBreaker, RetryPolicy
@@ -132,6 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         operations.include_router(api, dependencies=[Depends(require_session)])
     operations.include_router(generation_api)
     operations.include_router(models_api)
+    operations.include_router(openai_api)
     workspace_api.include_router(operations)
     workspace_api.include_router(members_api)
     workspace_api.include_router(keys_api)

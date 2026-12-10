@@ -15,7 +15,8 @@ type IssuedKey = { key: Key; secret: string };
 const jsonHeaders = { "Content-Type": "application/json" };
 
 export function ApiKeysPage() {
-  const { request } = useWorkspaceApi();
+  const { request, url } = useWorkspaceApi();
+  const baseUrl = new URL(url("/v1"), window.location.origin).href;
   const [keys, setKeys] = useState<Key[]>([]);
   const [issued, setIssued] = useState<IssuedKey | null>(null);
   const [error, setError] = useState("");
@@ -79,6 +80,11 @@ export function ApiKeysPage() {
 
   return <section className="trace-panel workspace-member-panel">
     <h1>API keys</h1>
+    <div className="workspace-access-form">
+      <label>OpenAI-compatible base URL
+        <input readOnly value={baseUrl} onFocus={(event) => event.target.select()} />
+      </label>
+    </div>
     {error && <p role="alert" className="request-error">{error}</p>}
     {issued && <div className="workspace-access-form" role="status">
       <label>Copy this secret now. Fulcrum shows it once.

@@ -1,10 +1,12 @@
 import logging
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import cache
 from time import perf_counter
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
+from anyio import CancelScope, get_cancelled_exc_class
 from fastapi import Depends, APIRouter, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
@@ -15,10 +17,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from fulcrum.workspaces.api import require_admin, require_generation, require_member
 from fulcrum.billing.api import RequestBudget, require_profile
 from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
+from fulcrum.execution.generate import StreamSink
 from fulcrum.experiments.api import assign_subject
 from fulcrum.experiments.types import Assignment, Exposure
 from fulcrum.prompt_analysis import AttachmentKind, ComplexityLevel, PromptAnalysis, PromptAnalyzer, TaskType
-from fulcrum.providers.types import ErrorKind, Message, estimate_text_tokens
+from fulcrum.providers.types import ErrorKind, Message, ProviderError, SamplingOptions, estimate_text_tokens
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
 from fulcrum.storage.routing_history import (
     FeedbackUnavailable, FeedbackUpdate, RequestHistory, RequestPage, RequestStatus, RoutingHistoryStore,
@@ -147,6 +150,8 @@ def _plans(
     assignment: Assignment | None = None,
     *,
     draft_rules: RoutingRules | None = None,
+    requested_model_id: str | None = None,
+    complete_chat: bool = False,
 ) -> list[RoutingPreview]:
     analyzer: PromptAnalyzer = request.app.state.prompt_analyzer
     store: MeasuredPerformanceStore = request.state.workspace.performance_store
@@ -156,6 +161,8 @@ def _plans(
         if body.rule_set_id is not None else None
     )
     analysis = analyzer.analyze(body.prompt, attachments=body.attachments)
+    if complete_chat and analysis.needs_clarification:
+        analysis = replace(analysis, needs_clarification=False)
     input_tokens = body.input_tokens
     if input_tokens is None:
         # A cheap approximation for previews. Callers can supply token counts for the full input.
@@ -180,13 +187,13 @@ def _plans(
         decisions = [model_router.route(
             analysis, input_tokens, option, measurements=lookup,
             rules=variant, learning=learning, exploration=exploration,
-            fixed_model_id=assignment.arm.fixed_model_id if assignment else None,
+            fixed_model_id=assignment.arm.fixed_model_id if assignment else None, requested_model_id=requested_model_id,
         ) for option, variant in options]
     except SQLAlchemyError:
         available = False
         decisions = [model_router.route(
             analysis, input_tokens, option, rules=variant, learning=learning, exploration=exploration,
-            fixed_model_id=assignment.arm.fixed_model_id if assignment else None,
+            fixed_model_id=assignment.arm.fixed_model_id if assignment else None, requested_model_id=requested_model_id,
         ) for option, variant in options]
 
     return [RoutingPreview(
@@ -290,13 +297,18 @@ def update_feedback(request_id: UUID, body: FeedbackUpdate, request: Request) ->
     return body
 
 
-@generation_api.post("/generate", responses={
-    429: {"description": "A request, token, or spending limit was reached"},
-    502: {"model": GenerationResponse, "description": "Generation failed"},
-    503: {"model": GenerationResponse, "description": "Provider circuit is temporarily open"},
-    504: {"model": GenerationResponse, "description": "Generation timed out"},
-}, dependencies=[Depends(require_generation)])
-async def generate(body: GenerationBody, request: Request, response: Response) -> GenerationResponse:
+@dataclass(frozen=True)
+class PreparedGeneration:
+    body: GenerationBody
+    plan: RoutingPreview
+    request_id: UUID
+    started: float
+    assignment: Assignment | None
+
+
+async def prepare_generation(
+    body: GenerationBody, request: Request, *, requested_model_id: str | None = None, complete_chat: bool = False,
+) -> PreparedGeneration:
     started = perf_counter()
     billing = request.state.workspace.billing_store
     if body.billing_profile_id is not None:
@@ -308,9 +320,10 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
         )
     if assignment is not None and assignment.arm.preference is not None:
         body = body.model_copy(update={"preference": assignment.arm.preference})
-    exploration = request.app.state.routing_exploration if assignment is None else None
+    exploration = request.app.state.routing_exploration if assignment is None and requested_model_id is None else None
     plans = await run_in_threadpool(
         _plans, body, request, request.app.state.generation_router, (body.preference,), exploration, assignment,
+        requested_model_id=requested_model_id, complete_chat=complete_chat,
     )
     plan = plans[0]
     history: RoutingHistoryStore = request.state.workspace.routing_history_store
@@ -327,15 +340,52 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Routing history is unavailable. Generation did not start.") from error
 
+    return PreparedGeneration(body, plan, request_id, started, assignment)
+
+
+async def run_generation(
+    prepared: PreparedGeneration, request: Request, messages: tuple[Message, ...],
+    *, sampling: SamplingOptions = SamplingOptions(), on_text: StreamSink | None = None,
+) -> GenerationResponse:
+    body, plan, request_id, assignment = prepared.body, prepared.plan, prepared.request_id, prepared.assignment
+    billing = request.state.workspace.billing_store
     updates = request.state.workspace.overview_updates
     updates.notify()
     executor: ModelExecutor = request.state.workspace.model_executor
     budget = None
     if body.billing_profile_id is not None:
         budget = RequestBudget(billing, body.billing_profile_id, request_id, plan.decision.required_capabilities)
-    execution = await executor.generate(
-        plan.decision, (Message("user", body.prompt),), budget=budget, token_quota=request.state.quota,
+    execution = None
+    try:
+        execution = await executor.generate(
+            plan.decision, messages, budget=budget, token_quota=request.state.quota,
+            sampling=sampling, on_text=on_text,
+        )
+    except get_cancelled_exc_class():
+        execution = ExecutionResult("failed", error=ProviderError(ErrorKind.CLIENT_DISCONNECTED).details)
+        raise
+    except Exception:
+        execution = ExecutionResult("failed", error=ProviderError(ErrorKind.GENERATION_FAILED).details)
+        raise
+    finally:
+        if execution is not None:
+            with CancelScope(shield=True):
+                history_saved = await _finish_generation(prepared, request, execution)
+    return GenerationResponse(
+        request_id=request_id, history_saved=history_saved, routing=plan, execution=execution,
+        billing_profile_id=body.billing_profile_id,
+        experiment=assignment.exposure(request_id) if assignment is not None else None,
     )
+
+
+async def _finish_generation(
+    prepared: PreparedGeneration, request: Request, execution: ExecutionResult,
+) -> bool:
+    request_id, plan, started, assignment = (
+        prepared.request_id, prepared.plan, prepared.started, prepared.assignment,
+    )
+    history = request.state.workspace.routing_history_store
+    updates = request.state.workspace.overview_updates
     experiment_duration = round((perf_counter() - started) * 1000) if assignment is not None else None
     served = next((item for item in plan.decision.candidates if item.model_id == execution.served_model_id), None)
     history_saved = True
@@ -354,6 +404,19 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
         logger.warning("Could not finalize routing history for request %s", request_id)
     finally:
         updates.notify()
+    return history_saved
+
+
+@generation_api.post("/generate", responses={
+    429: {"description": "A request, token, or spending limit was reached"},
+    502: {"model": GenerationResponse, "description": "Generation failed"},
+    503: {"model": GenerationResponse, "description": "Provider circuit is temporarily open"},
+    504: {"model": GenerationResponse, "description": "Generation timed out"},
+}, dependencies=[Depends(require_generation)])
+async def generate(body: GenerationBody, request: Request, response: Response) -> GenerationResponse:
+    prepared = await prepare_generation(body, request)
+    result = await run_generation(prepared, request, (Message("user", body.prompt),))
+    execution = result.execution
     if execution.status == "failed":
         status_by_error = {
             ErrorKind.CIRCUIT_OPEN: 503, ErrorKind.TIMEOUT: 504,
@@ -364,8 +427,4 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
         response.status_code = status_by_error.get(kind, 502)
         if kind == ErrorKind.TOKEN_LIMIT_EXCEEDED and execution.error.retry_after_seconds is not None:
             response.headers["Retry-After"] = str(int(execution.error.retry_after_seconds))
-    return GenerationResponse(
-        request_id=request_id, history_saved=history_saved, routing=plan, execution=execution,
-        billing_profile_id=body.billing_profile_id,
-        experiment=assignment.exposure(request_id) if assignment is not None else None,
-    )
+    return result

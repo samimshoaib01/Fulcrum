@@ -1,22 +1,42 @@
 import httpx2
 
-from .http import HttpProvider, as_items, as_object, chat_messages, count, text_result, token_usage
-from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError
+from .http import HttpProvider, StreamText, as_items, as_object, chat_messages, count, text_result, token_usage
+from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError, TextSink, TokenUsage
 
 
 class OpenAIProvider(HttpProvider):
+    _url = "https://api.openai.com/v1/responses"
+
     def __init__(self, client: httpx2.AsyncClient, api_key: str) -> None:
         super().__init__(client, {"Authorization": f"Bearer {api_key}"})
 
-    async def generate(self, request: GenerationRequest) -> GenerationResult:
-        body, request_id = await self._post("https://api.openai.com/v1/responses", {
-            "model": request.model,
-            "input": chat_messages(request),
-            "max_output_tokens": request.max_output_tokens,
-            "stream": False,
-            "store": False,
-        }, request.timeout_seconds)
+    @staticmethod
+    def _payload(request: GenerationRequest, stream: bool) -> dict:
+        return {
+            "model": request.model, "input": chat_messages(request), "max_output_tokens": request.max_output_tokens,
+            "stream": stream, "store": False, **request.sampling.params(),
+        }
 
+    async def generate(self, request: GenerationRequest) -> GenerationResult:
+        body, request_id = await self._post(self._url, self._payload(request, False), request.timeout_seconds)
+        return self._result(body, request_id)
+
+    async def stream(self, request: GenerationRequest, emit: TextSink) -> GenerationResult:
+        async with self._events(self._url, self._payload(request, True), request.timeout_seconds) as (events, request_id):
+            async for event in events:
+                kind = event.get("type")
+                if kind == "response.output_text.delta":
+                    delta = event.get("delta")
+                    if isinstance(delta, str) and delta:
+                        await emit(delta)
+                elif kind in ("response.completed", "response.incomplete", "response.failed"):
+                    return self._result(as_object(event.get("response")), request_id)
+                elif kind == "error":
+                    raise ProviderError(ErrorKind.UNAVAILABLE, provider_request_id=request_id)
+        raise ProviderError(ErrorKind.INVALID_RESPONSE, provider_request_id=request_id)
+
+    @staticmethod
+    def _result(body: dict, request_id: str | None) -> GenerationResult:
         raw = as_object(body.get("usage"))
         input_details = as_object(raw.get("input_tokens_details"))
         usage = token_usage(
@@ -63,25 +83,50 @@ class ChatCompletionsProvider(HttpProvider):
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._output_limit_field = output_limit_field
 
-    async def generate(self, request: GenerationRequest) -> GenerationResult:
-        body, request_id = await self._post(self._url, {
-            "model": request.model,
-            "messages": chat_messages(request),
-            self._output_limit_field: request.max_output_tokens,
-            "stream": False,
-        }, request.timeout_seconds)
+    def _payload(self, request: GenerationRequest, stream: bool) -> dict:
+        result = {
+            "model": request.model, "messages": chat_messages(request),
+            self._output_limit_field: request.max_output_tokens, "stream": stream, **request.sampling.params(),
+        }
+        if stream:
+            result["stream_options"] = {"include_usage": True}
+        return result
 
-        raw = as_object(body.get("usage"))
+    async def generate(self, request: GenerationRequest) -> GenerationResult:
+        body, request_id = await self._post(self._url, self._payload(request, False), request.timeout_seconds)
+        choices = as_items(body.get("choices"))
+        choice = as_object(choices[0]) if choices else {}
+        message = as_object(choice.get("message"))
+        reason = "refusal" if message.get("refusal") else choice.get("finish_reason")
+        return text_result(message.get("content"), reason, self._usage(body), request_id)
+
+    async def stream(self, request: GenerationRequest, emit: TextSink) -> GenerationResult:
+        output = StreamText(emit)
+        reason = usage = None
+        async with self._events(self._url, self._payload(request, True), request.timeout_seconds) as (events, request_id):
+            async for event in events:
+                if event.get("error"):
+                    raise ProviderError(ErrorKind.UNAVAILABLE, usage=usage, provider_request_id=request_id)
+                usage = self._usage(event) or usage
+                for value in as_items(event.get("choices")):
+                    choice = as_object(value)
+                    delta = as_object(choice.get("delta"))
+                    if delta.get("refusal"):
+                        raise ProviderError(ErrorKind.CONTENT_FILTERED, usage=usage, provider_request_id=request_id)
+                    await output.append(delta.get("content"))
+                    reason = choice.get("finish_reason") or reason
+        if reason is None:
+            raise ProviderError(ErrorKind.INVALID_RESPONSE, usage=usage, provider_request_id=request_id)
+        return output.finish(reason, usage, request_id)
+
+    @staticmethod
+    def _usage(body: dict) -> TokenUsage | None:
+        raw = as_object(body.get("usage")) or as_object(as_object(body.get("x_groq")).get("usage"))
         cached = count(as_object(raw.get("prompt_tokens_details")).get("cached_tokens"))
-        usage = token_usage(
+        return token_usage(
             input_tokens=raw.get("prompt_tokens"),
             output_tokens=raw.get("completion_tokens"),
             total_tokens=raw.get("total_tokens"),
             cached_input_tokens=raw.get("prompt_cache_hit_tokens") if cached is None else cached,
             reasoning_tokens=as_object(raw.get("completion_tokens_details")).get("reasoning_tokens"),
         )
-        choices = as_items(body.get("choices"))
-        choice = as_object(choices[0]) if choices else {}
-        message = as_object(choice.get("message"))
-        reason = "refusal" if message.get("refusal") else choice.get("finish_reason")
-        return text_result(message.get("content"), reason, usage, request_id)

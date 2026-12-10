@@ -3,8 +3,8 @@ from typing import Any, Literal
 import httpx2
 from pydantic import BaseModel, StrictStr
 
-from .http import HttpProvider, as_object, chat_messages, text_result, token_usage
-from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError
+from .http import HttpProvider, StreamText, as_object, chat_messages, text_result, token_usage
+from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError, TextSink, TokenUsage
 
 
 def _chat_url(endpoint: str) -> str:
@@ -64,19 +64,37 @@ class OllamaProvider(HttpProvider):
         super().__init__(client, {"Authorization": f"Bearer {api_key}"} if api_key else {})
         self._url = _chat_url(endpoint)
 
-    async def generate(self, request: GenerationRequest) -> GenerationResult:
-        body, request_id = await self._post(self._url, {
-            "model": request.model,
-            "messages": chat_messages(request),
-            "stream": False,
-            "options": {"num_predict": request.max_output_tokens},
-        }, request.timeout_seconds)
-        usage = token_usage(
+    @staticmethod
+    def _payload(request: GenerationRequest, stream: bool) -> dict:
+        return {
+            "model": request.model, "messages": chat_messages(request), "stream": stream,
+            "options": {"num_predict": request.max_output_tokens, **request.sampling.params()},
+        }
+
+    @staticmethod
+    def _usage(body: dict) -> TokenUsage | None:
+        return token_usage(
             input_tokens=body.get("prompt_eval_count"),
             output_tokens=body.get("eval_count"),
             cached_input_tokens=body.get("prompt_eval_cached_count"),
         )
+
+    async def generate(self, request: GenerationRequest) -> GenerationResult:
+        body, request_id = await self._post(self._url, self._payload(request, False), request.timeout_seconds)
+        usage = self._usage(body)
         if body.get("done") is not True:
             raise ProviderError(ErrorKind.INVALID_RESPONSE, usage=usage, provider_request_id=request_id)
-        message = as_object(body.get("message"))
-        return text_result(message.get("content"), body.get("done_reason"), usage, request_id)
+        return text_result(as_object(body.get("message")).get("content"), body.get("done_reason"), usage, request_id)
+
+    async def stream(self, request: GenerationRequest, emit: TextSink) -> GenerationResult:
+        output = StreamText(emit)
+        async with self._events(
+            self._url, self._payload(request, True), request.timeout_seconds, ndjson=True,
+        ) as (events, request_id):
+            async for event in events:
+                if event.get("error"):
+                    raise ProviderError(ErrorKind.UNAVAILABLE, provider_request_id=request_id)
+                await output.append(as_object(event.get("message")).get("content"))
+                if event.get("done") is True:
+                    return output.finish(event.get("done_reason"), self._usage(event), request_id)
+        raise ProviderError(ErrorKind.INVALID_RESPONSE, provider_request_id=request_id)

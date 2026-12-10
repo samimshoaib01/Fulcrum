@@ -168,3 +168,20 @@ def test_redis_outage_fails_closed_but_key_revocation_stays_available(tmp_path):
         assert client.post(home + "/routing/generate", headers=_auth(key["secret"]), json={"prompt": PROMPT}).status_code == 503
         assert client.delete(home + f"/api-keys/{key['key']['id']}", headers=VERIFIED).status_code == 204
         assert client.post(home + "/routing/generate", headers=_auth(key["secret"]), json={"prompt": PROMPT}).status_code == 401
+
+
+def test_openai_compatible_limits_return_json_errors_before_sse(tmp_path, redis_url):
+    settings = _settings(tmp_path, redis_url, caller_requests_per_minute=2, caller_tokens_per_minute=40)
+    with TestClient(create_app(settings), base_url="https://testserver") as client:
+        home = _admin(client)
+        auth = _auth(_issue(client, home)["secret"])
+        endpoint = home + "/v1/chat/completions"
+        body = {"model": "mock:fast", "messages": [{"role": "user", "content": PROMPT}], "stream": True}
+        token_limit = client.post(endpoint, headers=auth, json={**body, "max_tokens": 60})
+        assert token_limit.status_code == 429
+        assert token_limit.json()["error"]["code"] == "token_limit_exceeded"
+        ok = client.post(endpoint, headers=auth, json={**body, "max_tokens": 8})
+        assert ok.status_code == 200 and "data: [DONE]" in ok.text
+        request_limit = client.post(endpoint, headers=auth, json={**body, "max_tokens": 8})
+        assert request_limit.status_code == 429 and "retry-after" in request_limit.headers
+        assert request_limit.json()["error"]["type"] == "rate_limit_error"

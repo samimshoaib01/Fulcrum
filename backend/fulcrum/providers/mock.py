@@ -1,6 +1,11 @@
-from fulcrum.prompt_analysis.types import Capability
+from __future__ import annotations
 
-from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError, TokenUsage, estimate_text_tokens
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from fulcrum.prompt_analysis.types import Capability
+
+from .types import ErrorKind, GenerationRequest, GenerationResult, ProviderError, TextSink, TokenUsage, estimate_text_tokens
 
 
 class MockProvider:
@@ -18,3 +23,10 @@ class MockProvider:
             output, "stop" if output == reply else "length",
             TokenUsage(input_tokens, output_tokens, input_tokens + output_tokens),
         )
+
+
+    async def stream(self, request: GenerationRequest, emit: TextSink) -> GenerationResult:
+        result = await self.generate(request)
+        for i in range(0, len(result.text), 12):
+            await emit(result.text[i:i + 12])
+        return result

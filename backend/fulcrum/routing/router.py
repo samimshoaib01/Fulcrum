@@ -121,6 +121,7 @@ class ModelRouter:
         learning: LearningSnapshot | None = None,
         exploration: ThompsonExploration | None = None,
         fixed_model_id: str | None = None,
+        requested_model_id: str | None = None,
     ) -> RoutingDecision:
         if type(input_tokens) is not int or input_tokens < 0:
             raise ValueError("input_tokens must be a nonnegative integer")
@@ -134,7 +135,12 @@ class ModelRouter:
         expected_output = options.output_estimate()
         candidates: dict[str, CandidateDecision] = {}
         reasons: list[Reason] = []
-        experiment_model = fixed_model_id if effects.force is None else None
+        selected_model_filter = requested_model_id or (fixed_model_id if effects.force is None else None)
+        model_filter_reason = (
+            Reason("api_model_requested", f"The client requested {requested_model_id}.")
+            if requested_model_id is not None
+            else Reason("experiment_fixed_model", "This experiment arm uses a single fixed model.")
+        )
         ranking_level = primary
 
         if analysis.needs_clarification:
@@ -143,7 +149,7 @@ class ModelRouter:
             for model_id, model in self._catalog.models.items():
                 candidate = self._evaluate(
                     model_id, model, analysis.task_type, levels, required,
-                    input_tokens, options, effects, measurements, learning, experiment_model,
+                    input_tokens, options, effects, measurements, learning, selected_model_filter, model_filter_reason,
                 )
                 candidates[model_id] = candidate
 
@@ -221,13 +227,14 @@ class ModelRouter:
         measurements: MeasurementLookup | None,
         learning: LearningSnapshot | None,
         fixed_model_id: str | None,
+        model_filter_reason: Reason,
     ) -> CandidateDecision:
         output_tokens = options.output_estimate()
         output_source = "provided" if options.expected_output_tokens is not None else "estimate"
         reserved_cost = model.estimate_token_cost(input_tokens, options.max_output_tokens)
         rejected = []
         if fixed_model_id is not None and model_id != fixed_model_id:
-            rejected.append(Reason("experiment_fixed_model", "This experiment arm uses a single fixed model."))
+            rejected.append(model_filter_reason)
         if not model.enabled:
             rejected.append(Reason("disabled", "This model is disabled in the catalog."))
         if model.provider not in self._available_providers:

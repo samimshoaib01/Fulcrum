@@ -76,6 +76,33 @@ curl "$FULCRUM_WORKSPACE_URL/routing/generate" \
   -d '{"prompt":"What is the capital of France?","max_output_tokens":64}'
 ```
 
+## OpenAI-compatible chat API
+
+Set your application's OpenAI base URL to the value shown in **API keys**, for example `http://127.0.0.1:8000/workspaces/WORKSPACE_ID/v1`. Use a Fulcrum key with the `generate` scope. Add `models:read` if the application lists or checks models. The workspace is part of the URL, so existing keys work with both APIs.
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(
+    base_url=os.environ["FULCRUM_OPENAI_BASE_URL"],
+    api_key=os.environ["FULCRUM_API_KEY"],
+)
+with client.chat.completions.create(
+    model="fulcrum-auto",
+    messages=[{"role": "user", "content": "What is the capital of France?"}],
+    stream=True,
+    stream_options={"include_usage": True},
+) as stream:
+    for chunk in stream:
+        if chunk.choices:
+            print(chunk.choices[0].delta.content or "", end="", flush=True)
+```
+
+`fulcrum-auto` routes automatically. An enabled catalog ID or its exact provider model name selects that model. Other model names on chat requests use automatic routing, so an existing app can keep its model setting. Disabled catalog IDs return a model error. The response reports the actual Fulcrum model ID.
+
+The compatibility API covers text Chat Completions and model discovery. It accepts multiple text turns, ordinary and streamed completions, output limits, and sampling controls where the selected provider supports them. Tools, multimodal inputs, structured output, and other OpenAI endpoints are outside this interface. During streaming, Fulcrum can fall back before sending the first output delta. After output starts, a provider failure ends the stream with an error instead of switching models mid-answer. Usage is included when the provider reports it.
+
 ## Redis rate limits
 
 Set `FULCRUM_REDIS_URL=redis://127.0.0.1:6379/0` to enable rate limits. Point all backend workers at the same Redis database and use the same `FULCRUM_RATE_LIMIT_NAMESPACE`. Use a distinct namespace for each deployment sharing a Redis database. With the URL unset, local development runs with rate limiting disabled.
