@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, request } from "./api";
+import { WatchDemoLink } from "./WatchDemoLink";
 import { useWorkspaceApi, type Role, type Workspace } from "./workspaceApi";
 
 const message = (error: unknown) => error instanceof Error ? error.message : "The request failed.";
@@ -87,12 +88,17 @@ export function WorkspaceAccess({ children }: { children: (workspaces: Workspace
       {!workspaces && <h1>{signedOut && !demoEnabled ? "Sign in to Fulcrum" : "Fulcrum"}</h1>}
       {error && <p className="request-error" role="alert">{error}</p>}
       {signedOut ? <>
-        {demoEnabled && <div className="workspace-demo">
-          <button className="request-button primary" type="button" disabled={busy !== null} onClick={() => void startDemo()}>
-            {busy === "demo" ? "Opening demo…" : "Try demo"} <span aria-hidden="true">→</span>
-          </button>
-          <p>Explore live model routing in a two-hour workspace. No account needed.</p>
-        </div>}
+        <div className="workspace-demo">
+          <div className="workspace-demo-actions">
+            {demoEnabled && (
+              <button className="request-button primary" type="button" disabled={busy !== null} onClick={() => void startDemo()}>
+                {busy === "demo" ? "Opening demo…" : "Try demo"} <span aria-hidden="true">→</span>
+              </button>
+            )}
+            <WatchDemoLink />
+          </div>
+          {demoEnabled && <p>Explore live model routing in a two-hour workspace. No account needed.</p>}
+        </div>
         <form className="workspace-access-form" onSubmit={login}>
           {demoEnabled && <h2>Sign in to your account</h2>}
           <label>Username<input name="username" autoComplete="username" required maxLength={64} /></label>

@@ -11,6 +11,7 @@ import { RulesPage } from "./RulesPage";
 import { BenchmarksPage } from "./BenchmarksPage";
 import { request } from "./api";
 import { ApiKeysPage } from "./ApiKeysPage";
+import { WatchDemoLink } from "./WatchDemoLink";
 import { CreateWorkspace, Members, WorkspaceAccess } from "./WorkspaceAccess";
 import { WorkspaceContext, type Workspace } from "./workspaceApi";
 import "./styles.css";
@@ -122,6 +123,7 @@ function Dashboard({ workspaces, update, signOut }: {
       <div className="workspace-area">
         <header className="workspace-top"><span>{route.page.label}{route.id && route.page.id === "requests" ? " / Details" : ""}</span>
           <div className="workspace-top-actions">
+            <WatchDemoLink />
             <button className="request-button secondary" type="button" onClick={signOut}>Sign out</button>
             <span className={`workspace-health health-${status}`} role="status">{statusText[status]}</span>
             <button className="request-button secondary theme-toggle" type="button" onClick={toggleTheme}>
