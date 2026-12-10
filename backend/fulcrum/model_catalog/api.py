@@ -8,7 +8,7 @@ from fulcrum.prompt_analysis import ComplexityLevel, TaskType
 from fulcrum.routing.learning import FeedbackCounts, quality_belief
 from fulcrum.routing.types import RoutingPolicy
 
-from fulcrum.workspaces.api import require_models_read
+from fulcrum.workspaces.api import charge_dashboard_request, require_models_read
 
 from .catalog import ModelPerformance, ModelSpec
 
@@ -33,7 +33,7 @@ class CatalogView(BaseModel):
     provider_health_available: bool = True
 
 
-@api.get("", dependencies=[Depends(require_models_read)])
+@api.get("", dependencies=[Depends(require_models_read), Depends(charge_dashboard_request)])
 def models(request: Request, task: TaskType = TaskType.FACTUAL,
            complexity: ComplexityLevel = ComplexityLevel.EASY) -> CatalogView:
     state = request.app.state

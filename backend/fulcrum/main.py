@@ -43,7 +43,7 @@ from fulcrum.storage.overview import OverviewStore
 from fulcrum.storage.routing_history import RoutingHistoryStore
 from fulcrum.storage.routing_rules import RoutingRuleStore
 from fulcrum.workspaces.api import (
-    api as auth_api, bind_stores, charge_request, keys_api, members_api, require_session,
+    api as auth_api, bind_stores, charge_dashboard_request, keys_api, members_api, require_session,
 )
 from fulcrum.workspaces.store import AccessStore
 from fulcrum.workspaces.migration import SCHEMA_REVISION
@@ -96,6 +96,10 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
                     active_settings.login_attempts_per_minute, active_settings.total_login_attempts_per_minute,
                     active_settings.workspace_request_burst, active_settings.caller_request_burst,
                     active_settings.workspace_token_burst, active_settings.caller_token_burst,
+                    workspace_dashboard_requests=active_settings.workspace_dashboard_requests_per_minute,
+                    caller_dashboard_requests=active_settings.caller_dashboard_requests_per_minute,
+                    workspace_dashboard_request_burst=active_settings.workspace_dashboard_request_burst,
+                    caller_dashboard_request_burst=active_settings.caller_dashboard_request_burst,
                 ), active_settings.rate_limit_namespace)
                 provider_limits = ProviderLimits(
                     RedisBuckets(redis), active_settings.rate_limit_namespace, active_settings.provider_quotas,
@@ -181,14 +185,14 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
     app.add_middleware(DeploymentHeaders)
     app.include_router(auth_api)
     workspace_api = APIRouter(prefix="/workspaces/{workspace_id}", dependencies=[Depends(bind_stores)])
-    operations = APIRouter(dependencies=[Depends(charge_request)])
+    dashboard = APIRouter(dependencies=[Depends(require_session), Depends(charge_dashboard_request)])
     for api in (routing_api, billing_api, experiments_api, overview_api, benchmarks_api):
-        operations.include_router(api, dependencies=[Depends(require_session)])
-    operations.include_router(generation_api)
-    operations.include_router(diagnostics_api)
-    operations.include_router(models_api)
-    operations.include_router(openai_api)
-    workspace_api.include_router(operations)
+        dashboard.include_router(api)
+    workspace_api.include_router(dashboard)
+    workspace_api.include_router(generation_api)
+    workspace_api.include_router(diagnostics_api)
+    workspace_api.include_router(models_api)
+    workspace_api.include_router(openai_api)
     workspace_api.include_router(members_api)
     workspace_api.include_router(keys_api)
     app.include_router(workspace_api)

@@ -17,7 +17,9 @@ from starlette.types import Receive, Scope, Send
 
 from fulcrum.providers.types import ErrorKind, Message, SamplingOptions, TokenUsage, estimate_text_tokens
 from fulcrum.routing.api import GenerationBody, GenerationResponse, PreparedGeneration, prepare_generation, run_generation
-from fulcrum.workspaces.api import require_generation, require_models_read
+from fulcrum.workspaces.api import (
+    charge_dashboard_request, charge_generation_request, require_generation, require_models_read,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -134,12 +136,12 @@ def _model(model_id: str) -> dict:
     return {"id": model_id, "object": "model", "created": 0, "owned_by": "fulcrum"}
 
 
-@api.get("/models", dependencies=[Depends(require_models_read)])
+@api.get("/models", dependencies=[Depends(require_models_read), Depends(charge_dashboard_request)])
 def list_models(request: Request) -> dict:
     return {"object": "list", "data": [_model(model_id) for model_id in (AUTO, *sorted(_available(request)))]}
 
 
-@api.get("/models/{model_id:path}", dependencies=[Depends(require_models_read)])
+@api.get("/models/{model_id:path}", dependencies=[Depends(require_models_read), Depends(charge_dashboard_request)])
 def get_model(model_id: str, request: Request) -> Response:
     available = _available(request)
     if model_id in (AUTO, "auto") or model_id in available or model_id in available.values():
@@ -291,7 +293,7 @@ class CompletionStream(Response):
         yield "data: [DONE]\n\n"
 
 
-@api.post("/chat/completions", dependencies=[Depends(require_generation)])
+@api.post("/chat/completions", dependencies=[Depends(require_generation), Depends(charge_generation_request)])
 async def complete(body: CompletionRequest, request: Request) -> Response:
     messages = tuple(item.as_message() for item in body.messages)
     # Classify the user's latest request and count the full conversation for routing and quotas.

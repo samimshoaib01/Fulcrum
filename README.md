@@ -172,12 +172,14 @@ Set `FULCRUM_REDIS_URL=redis://127.0.0.1:6379/0` to enable rate limits and share
 
 | Limit | Environment setting | Default per minute |
 | --- | --- | ---: |
-| Workspace requests | `FULCRUM_WORKSPACE_REQUESTS_PER_MINUTE` | 120 |
-| Requests per signed-in user or API key in a workspace | `FULCRUM_CALLER_REQUESTS_PER_MINUTE` | 30 |
+| Workspace generation requests | `FULCRUM_WORKSPACE_REQUESTS_PER_MINUTE` | 120 |
+| Generation requests per signed-in user or API key in a workspace | `FULCRUM_CALLER_REQUESTS_PER_MINUTE` | 30 |
+| Workspace dashboard requests | `FULCRUM_WORKSPACE_DASHBOARD_REQUESTS_PER_MINUTE` | 120 |
+| Dashboard requests per signed-in user or API key in a workspace | `FULCRUM_CALLER_DASHBOARD_REQUESTS_PER_MINUTE` | 60 |
 | Workspace tokens | `FULCRUM_WORKSPACE_TOKENS_PER_MINUTE` | 120,000 |
 | Tokens per signed-in user or API key in a workspace | `FULCRUM_CALLER_TOKENS_PER_MINUTE` | 30,000 |
 
-Redis uses its own clock and applies caller and workspace token buckets in a single atomic operation. Rates refill continuously. The optional `FULCRUM_WORKSPACE_REQUEST_BURST`, `FULCRUM_CALLER_REQUEST_BURST`, `FULCRUM_WORKSPACE_TOKEN_BURST`, and `FULCRUM_CALLER_TOKEN_BURST` settings control bucket capacity. Each defaults to its configured per-minute rate. Fulcrum charges each generation attempt, including retries and fallbacks, using estimated input plus maximum output. Reported usage reconciles the reservation once. Unknown usage keeps the estimate. A depleted bucket returns `429` with `Retry-After` when refill can admit the request. Redis outages return `503` on protected traffic. Signed-in owners can still manage membership and revoke keys.
+Redis uses its own clock and applies caller and workspace token buckets in a single atomic operation. Native generation and OpenAI-compatible chat share the generation budget. Dashboard reads and writes, routing previews, diagnostics, and opening or reconnecting the live feed have separate buckets. The dashboard burst settings are `FULCRUM_WORKSPACE_DASHBOARD_REQUEST_BURST` (40) and `FULCRUM_CALLER_DASHBOARD_REQUEST_BURST` (20). An open feed does not charge each event. Rates refill continuously. The optional `FULCRUM_WORKSPACE_REQUEST_BURST`, `FULCRUM_CALLER_REQUEST_BURST`, `FULCRUM_WORKSPACE_TOKEN_BURST`, and `FULCRUM_CALLER_TOKEN_BURST` settings control bucket capacity. Each generation burst defaults to its configured per-minute rate. Fulcrum charges each generation attempt, including retries and fallbacks, using estimated input plus maximum output. Reported usage reconciles the reservation once. Unknown usage keeps the estimate. A depleted bucket returns `429` with `Retry-After` when refill can admit the request. Redis outages return `503` on protected traffic. Signed-in owners can still manage membership and revoke keys.
 
 ### Provider quotas, concurrency, and deadlines
 

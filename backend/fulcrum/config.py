@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     rate_limit_namespace: str = Field(default="fulcrum:quota", pattern=r"^[a-zA-Z0-9:_-]{1,100}$")
     workspace_requests_per_minute: int = Field(default=120, ge=1, le=1_000_000_000)
     caller_requests_per_minute: int = Field(default=30, ge=1, le=1_000_000_000)
+    workspace_dashboard_requests_per_minute: QuotaAmount = 120
+    caller_dashboard_requests_per_minute: QuotaAmount = 60
+    workspace_dashboard_request_burst: QuotaAmount = 40
+    caller_dashboard_request_burst: QuotaAmount = 20
     workspace_tokens_per_minute: int = Field(default=120_000, ge=1, le=1_000_000_000)
     login_attempts_per_minute: int = Field(default=10, ge=1, le=1_000_000)
     total_login_attempts_per_minute: int = Field(default=120, ge=1, le=1_000_000)

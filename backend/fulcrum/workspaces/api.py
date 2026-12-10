@@ -81,16 +81,25 @@ async def bind_stores(request: Request, response: Response, _: Annotated[None, D
     request.state.quota = limiter.for_caller(request.state.workspace_id, request.state.caller) if limiter else None
 
 
-async def charge_request(request: Request, _: Annotated[None, Depends(bind_stores)]) -> None:
+async def _charge_request(request: Request, *, dashboard: bool) -> None:
     if request.state.quota is None:
         return
     try:
-        await request.state.quota.request()
+        await request.state.quota.request(dashboard=dashboard)
     except RateLimitExceeded as error:
         headers = {"Retry-After": str(error.retry_after)} if error.retry_after is not None else None
-        raise HTTPException(429, "Workspace or caller request rate limit exceeded.", headers=headers) from error
+        operation = "dashboard" if dashboard else "generation"
+        raise HTTPException(429, f"Workspace or caller {operation} request rate limit exceeded.", headers=headers) from error
     except RateLimiterUnavailable as error:
         raise HTTPException(503, "Rate limiting is temporarily unavailable.") from error
+
+
+async def charge_generation_request(request: Request) -> None:
+    await _charge_request(request, dashboard=False)
+
+
+async def charge_dashboard_request(request: Request) -> None:
+    await _charge_request(request, dashboard=True)
 
 
 def require_session(request: Request, _: Annotated[None, Depends(workspace_access)]) -> None:

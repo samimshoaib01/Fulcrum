@@ -14,7 +14,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
-from fulcrum.workspaces.api import require_admin, require_generation, require_member, require_models_read
+from fulcrum.workspaces.api import (
+    charge_dashboard_request, charge_generation_request, require_admin, require_generation, require_member,
+    require_models_read,
+)
 from fulcrum.billing.api import RequestBudget, require_profile
 from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
 from fulcrum.execution.generate import StreamSink
@@ -207,7 +210,7 @@ def _plans(
     ) for decision in decisions]
 
 
-@generation_api.post("/preview", dependencies=[Depends(require_generation)])
+@generation_api.post("/preview", dependencies=[Depends(require_generation), Depends(charge_dashboard_request)])
 def preview(body: RoutingPreviewRequest, request: Request) -> RoutingPreview:
     state = request.app.state
     router = state.generation_router if request.state.api_key is not None else state.model_router
@@ -238,7 +241,7 @@ def preview_rule_draft(body: DraftRulePreview, request: Request) -> RuleComparis
     return RuleComparison(baseline=baseline, draft=draft)
 
 
-@diagnostics_api.get("/provider-health", dependencies=[Depends(require_models_read)])
+@diagnostics_api.get("/provider-health", dependencies=[Depends(require_models_read), Depends(charge_dashboard_request)])
 def provider_health(request: Request) -> tuple[ProviderHealth, ...]:
     executor: ModelExecutor = request.state.workspace.model_executor
     try:
@@ -439,7 +442,7 @@ async def _finish_generation(
     502: {"model": GenerationResponse, "description": "Generation failed"},
     503: {"model": GenerationResponse, "description": "Provider circuit is temporarily open"},
     504: {"model": GenerationResponse, "description": "Generation timed out"},
-}, dependencies=[Depends(require_generation)])
+}, dependencies=[Depends(require_generation), Depends(charge_generation_request)])
 async def generate(body: GenerationBody, request: Request, response: Response) -> GenerationResponse:
     prepared = await prepare_generation(body, request)
     result = await run_generation(prepared, request, (Message("user", body.prompt),))

@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import aclosing
 import os
 from uuid import uuid4
 
@@ -9,6 +10,7 @@ from redis.asyncio import Redis
 from fulcrum.config import Settings
 from fulcrum.execution.limits import RateLimitExceeded
 from fulcrum.main import create_app
+from fulcrum.overview.api import _events
 from fulcrum.model_catalog import Provider
 from fulcrum.providers.types import ErrorKind, ProviderError
 from fulcrum.rate_limits import RateLimits, RedisRateLimiter
@@ -111,8 +113,11 @@ async def test_bucket_refills_gradually_and_rejects_both_scopes_atomically(redis
         await two.request()
 
 
-def test_http_request_limits_apply_to_sessions_and_keys_and_survive_rotation(tmp_path, redis_url):
-    settings = _settings(tmp_path, redis_url, workspace_requests_per_minute=4, caller_requests_per_minute=2)
+def test_dashboard_limits_apply_to_sessions_and_keys_and_survive_rotation(tmp_path, redis_url):
+    settings = _settings(
+        tmp_path, redis_url, workspace_dashboard_requests_per_minute=4, caller_dashboard_requests_per_minute=2,
+        workspace_dashboard_request_burst=4, caller_dashboard_request_burst=2,
+    )
     with TestClient(create_app(settings), base_url="https://testserver") as client:
         home = _admin(client)
         other = f"/workspaces/{workspace(client, 'Secondary')}"
@@ -130,6 +135,68 @@ def test_http_request_limits_apply_to_sessions_and_keys_and_survive_rotation(tmp
         shared_key = _issue(client, home, ["models:read"])
         assert client.get(path, headers=_auth(shared_key["secret"])).status_code == 429
         assert client.get(other + "/models").status_code == 200
+
+
+def test_overview_rules_and_spend_navigation_leaves_generation_capacity(tmp_path, redis_url, monkeypatch):
+    async def initial_events(*args):
+        # Return the real initial overview events without keeping the test client connected forever.
+        async with aclosing(_events(*args)) as events:
+            for _ in range(3):
+                yield await anext(events)
+
+    monkeypatch.setattr("fulcrum.overview.api._events", initial_events)
+    settings = _settings(
+        tmp_path, redis_url, caller_requests_per_minute=1, caller_request_burst=1,
+        workspace_requests_per_minute=1, workspace_request_burst=1,
+    )
+    with TestClient(create_app(settings), base_url="https://testserver") as client, TestClient(
+        create_app(settings), base_url="https://testserver",
+    ) as other:
+        home = _admin(client)
+        other.cookies.set(COOKIE, client.cookies.get(COOKIE))
+        profile = client.post(home + "/billing/profiles", headers=VERIFIED, json={}).raise_for_status().json()
+        for period in ["1h", "24h", "7d", "24h", "1h"]:
+            stream = client.get(home + f"/overview/live?range={period}").raise_for_status()
+            assert "event: snapshot" in stream.text and "event: traffic" in stream.text
+
+        navigation = [
+            "/routing/rule-sets", "/models", "/billing/models", "/billing/profiles",
+            f"/billing/profiles/{profile['id']}", f"/billing/profiles/{profile['id']}/usage",
+        ]
+        for path in navigation:
+            other.get(home + path).raise_for_status()
+        # Previews use the dashboard budget, even though they are POST requests.
+        client.post(home + "/routing/preview", headers=VERIFIED, json={"prompt": PROMPT}).raise_for_status()
+        generate = home + "/routing/generate"
+        assert client.post(generate, headers=VERIFIED, json={"prompt": PROMPT}).json()["execution"]["status"] == "completed"
+        denied = other.post(generate, headers=VERIFIED, json={"prompt": PROMPT})
+        assert denied.status_code == 429 and "generation" in denied.json()["detail"]
+        for path in navigation:
+            other.get(home + path).raise_for_status()
+
+
+def test_dashboard_throttling_does_not_block_native_or_compatible_generation(tmp_path, redis_url):
+    settings = _settings(
+        tmp_path, redis_url, caller_dashboard_requests_per_minute=1, caller_dashboard_request_burst=1,
+        caller_requests_per_minute=2, caller_request_burst=2,
+    )
+    with TestClient(create_app(settings), base_url="https://testserver") as client:
+        home = _admin(client)
+        auth = _auth(_issue(client, home, ["models:read", "generate"])["secret"])
+        assert client.get(home + "/routing/rule-sets", headers=auth).status_code == 403
+        assert client.get(home + "/v1/models", headers=auth).status_code == 200
+        denied = client.get(home + "/models", headers=auth)
+        assert denied.status_code == 429 and "dashboard" in denied.json()["detail"]
+        assert 1 <= int(denied.headers["Retry-After"]) <= 60
+        assert client.post(home + "/routing/generate", headers=auth, json={"prompt": PROMPT}).status_code == 200
+        chat = {"model": "mock:fast", "messages": [{"role": "user", "content": PROMPT}], "max_tokens": 32}
+        assert client.post(home + "/v1/chat/completions", headers=auth, json=chat).status_code == 200
+        exhausted = client.post(home + "/v1/chat/completions", headers=auth, json=chat)
+        assert exhausted.status_code == 429 and "generation" in exhausted.json()["error"]["message"]
+
+        read_only = _auth(_issue(client, home, ["models:read"])["secret"])
+        assert client.post(home + "/routing/generate", headers=read_only, json={"prompt": PROMPT}).status_code == 403
+        assert client.get(home + "/models", headers=read_only).status_code == 200
 
 
 def test_generation_reconciles_tokens_and_rejects_an_oversized_attempt(tmp_path, redis_url):
@@ -187,6 +254,7 @@ def test_redis_outage_fails_closed_but_key_revocation_stays_available(tmp_path):
         assert login(client, "owner").status_code == 503
         home = f"/workspaces/{workspace(client, 'Existing session')}"
         key = _issue(client, home)
+        assert client.get(home + "/routing/rule-sets").status_code == 503
         assert client.post(home + "/routing/generate", headers=_auth(key["secret"]), json={"prompt": PROMPT}).status_code == 503
         assert client.delete(home + f"/api-keys/{key['key']['id']}", headers=VERIFIED).status_code == 204
         assert client.post(home + "/routing/generate", headers=_auth(key["secret"]), json={"prompt": PROMPT}).status_code == 401

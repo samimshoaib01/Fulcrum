@@ -174,6 +174,10 @@ class RateLimits:
     caller_request_burst: int | None = None
     workspace_token_burst: int | None = None
     caller_token_burst: int | None = None
+    workspace_dashboard_requests: int = 120
+    caller_dashboard_requests: int = 60
+    workspace_dashboard_request_burst: int = 40
+    caller_dashboard_request_burst: int = 20
 
 
 class RedisRateLimiter:
@@ -190,6 +194,11 @@ class RedisRateLimiter:
             (
                 Bucket(f"{prefix}:workspace:rpm", limits.workspace_requests, limits.workspace_request_burst or limits.workspace_requests),
                 Bucket(f"{prefix}:{caller}:rpm", limits.caller_requests, limits.caller_request_burst or limits.caller_requests),
+            ), (
+                Bucket(f"{prefix}:workspace:dashboard:rpm", limits.workspace_dashboard_requests,
+                       limits.workspace_dashboard_request_burst),
+                Bucket(f"{prefix}:{caller}:dashboard:rpm", limits.caller_dashboard_requests,
+                       limits.caller_dashboard_request_burst),
             ), (
                 Bucket(f"{prefix}:workspace:tpm", limits.workspace_tokens, limits.workspace_token_burst or limits.workspace_tokens),
                 Bucket(f"{prefix}:{caller}:tpm", limits.caller_tokens, limits.caller_token_burst or limits.caller_tokens),
@@ -211,10 +220,12 @@ class CallerQuota:
     _buckets: RedisBuckets
     _receipt_prefix: str
     _requests: tuple[Bucket, Bucket]
+    _dashboard_requests: tuple[Bucket, Bucket]
     _tokens: tuple[Bucket, Bucket]
 
-    async def request(self) -> None:
-        await self._buckets.take(tuple((bucket, 1) for bucket in self._requests))
+    async def request(self, *, dashboard: bool = False) -> None:
+        buckets = self._dashboard_requests if dashboard else self._requests
+        await self._buckets.take(tuple((bucket, 1) for bucket in buckets))
 
     async def reserve(self, tokens: int) -> str:
         return await self._buckets.take(tuple((bucket, tokens) for bucket in self._tokens),
