@@ -10,7 +10,12 @@ class RateLimiterUnavailable(Exception):
     pass
 
 
-class AttemptTokenQuota(Protocol):
-    async def reserve(self, tokens: int) -> int: ...
+class ProviderCapacityExceeded(Exception):
+    def __init__(self, retry_after: int) -> None:
+        self.retry_after = retry_after
 
-    async def settle(self, window: int, reserved: int, actual: int) -> None: ...
+
+class AttemptTokenQuota(Protocol):
+    async def reserve(self, tokens: int) -> str: ...
+
+    async def settle(self, reservation: str, reserved: int, actual: int) -> None: ...

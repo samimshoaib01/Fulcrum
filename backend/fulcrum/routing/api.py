@@ -2,7 +2,7 @@ import logging
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import cache
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -346,16 +346,23 @@ async def prepare_generation(
     if body.billing_profile_id is not None:
         snapshot["billing_profile_id"] = str(body.billing_profile_id)
     try:
-        request_id = await run_in_threadpool(
-            history.begin, plan.analysis.task_type,
-            plan.decision.ranking_level or plan.analysis.complexity_level,
-            snapshot,
-            assignment=assignment,
-        )
+        with CancelScope(shield=True):
+            request_id = await run_in_threadpool(
+                history.begin, plan.analysis.task_type,
+                plan.decision.ranking_level or plan.analysis.complexity_level,
+                snapshot,
+                assignment=assignment,
+            )
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Routing history is unavailable. Generation did not start.") from error
 
-    return PreparedGeneration(body, plan, request_id, started, assignment)
+    prepared = PreparedGeneration(body, plan, request_id, started, assignment)
+
+    async def finalize_timeout() -> None:
+        await _finish_generation(prepared, request, ExecutionResult("failed", error=ProviderError(ErrorKind.TIMEOUT).details))
+
+    request.state.finalize_generation_timeout = finalize_timeout
+    return prepared
 
 
 async def run_generation(
@@ -374,10 +381,12 @@ async def run_generation(
     try:
         execution = await executor.generate(
             plan.decision, messages, budget=budget, token_quota=request.state.quota,
-            sampling=sampling, on_text=on_text,
+            sampling=sampling, on_text=on_text, deadline=getattr(request.state, "generation_deadline", None),
         )
     except get_cancelled_exc_class():
-        execution = ExecutionResult("failed", error=ProviderError(ErrorKind.CLIENT_DISCONNECTED).details)
+        deadline = getattr(request.state, "generation_deadline", None)
+        kind = ErrorKind.TIMEOUT if deadline is not None and monotonic() >= deadline else ErrorKind.CLIENT_DISCONNECTED
+        execution = ExecutionResult("failed", error=ProviderError(kind).details)
         raise
     except Exception:
         execution = ExecutionResult("failed", error=ProviderError(ErrorKind.GENERATION_FAILED).details)
@@ -387,6 +396,8 @@ async def run_generation(
             request.app.state.telemetry.generations.labels(execution.status).inc()
             with CancelScope(shield=True):
                 history_saved = await _finish_generation(prepared, request, execution)
+                if history_saved:
+                    request.state.finalize_generation_timeout = None
     return GenerationResponse(
         request_id=request_id, history_saved=history_saved, routing=plan, execution=execution,
         billing_profile_id=body.billing_profile_id,
@@ -439,9 +450,11 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
             ErrorKind.PROFILE_BUDGET_EXHAUSTED: 429, ErrorKind.BILLING_UNAVAILABLE: 503,
             ErrorKind.TOKEN_LIMIT_EXCEEDED: 429, ErrorKind.RATE_LIMITER_UNAVAILABLE: 503,
             ErrorKind.PROVIDER_HEALTH_UNAVAILABLE: 503,
+            ErrorKind.PROVIDER_QUOTA_EXCEEDED: 429, ErrorKind.PROVIDER_CAPACITY_EXCEEDED: 503,
+            ErrorKind.PROVIDER_LIMITER_UNAVAILABLE: 503,
         }
         kind = execution.error.kind if execution.error is not None else None
         response.status_code = status_by_error.get(kind, 502)
-        if kind == ErrorKind.TOKEN_LIMIT_EXCEEDED and execution.error.retry_after_seconds is not None:
+        if response.status_code in (429, 503) and execution.error and execution.error.retry_after_seconds is not None:
             response.headers["Retry-After"] = str(int(execution.error.retry_after_seconds))
     return result

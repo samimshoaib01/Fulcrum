@@ -173,7 +173,23 @@ Set `FULCRUM_REDIS_URL=redis://127.0.0.1:6379/0` to enable rate limits and share
 | Workspace tokens | `FULCRUM_WORKSPACE_TOKENS_PER_MINUTE` | 120,000 |
 | Tokens per signed-in user or API key in a workspace | `FULCRUM_CALLER_TOKENS_PER_MINUTE` | 30,000 |
 
-Redis enforces both scopes atomically using fixed one-minute windows. Fulcrum counts one request at the workspace API and reserves estimated input plus maximum output before each generation attempt, including retries and fallbacks. It settles the reservation against reported usage when available and keeps the estimate when usage is unknown. An exceeded limit returns `429` with `Retry-After` when another window can admit the request. With Redis configured, an outage returns `503` for rate-limited traffic. Signed-in owners can still manage membership and revoke keys during a Redis outage. New sign-ins receive `503` while Redis is unavailable.
+Redis uses its own clock and applies caller and workspace token buckets in a single atomic operation. Rates refill continuously. The optional `FULCRUM_WORKSPACE_REQUEST_BURST`, `FULCRUM_CALLER_REQUEST_BURST`, `FULCRUM_WORKSPACE_TOKEN_BURST`, and `FULCRUM_CALLER_TOKEN_BURST` settings control bucket capacity. Each defaults to its configured per-minute rate. Fulcrum charges each generation attempt, including retries and fallbacks, using estimated input plus maximum output. Reported usage reconciles the reservation once. Unknown usage keeps the estimate. A depleted bucket returns `429` with `Retry-After` when refill can admit the request. Redis outages return `503` on protected traffic. Signed-in owners can still manage membership and revoke keys.
+
+### Provider quotas, concurrency, and deadlines
+
+`FULCRUM_GENERATION_MAX_INFLIGHT` defaults to 64 generation requests per backend process. Requests above that cap receive `503` with `Retry-After` before routing or database work. With Redis configured, `FULCRUM_PROVIDER_MAX_INFLIGHT` defaults to 32 simultaneous provider attempts across all workspaces and replicas for each provider. A provider lease is released when the attempt finishes and expires if a process disappears. A quota or slot denial lets Fulcrum try another eligible model within the same request deadline.
+
+Set `FULCRUM_PROVIDER_QUOTAS` to a JSON object keyed by provider and optionally by catalog model ID. Configure the rates from the provider account used by your deployment. The following rates are examples.
+
+```dotenv
+FULCRUM_PROVIDER_QUOTAS={"groq":{"requests_per_minute":30,"tokens_per_minute":8000,"max_inflight":8},"groq:gpt-oss-20b":{"requests_per_minute":20,"request_burst":5}}
+```
+
+Fulcrum checks the provider and model buckets together with the provider's concurrency lease. Quotas and leases share the Redis namespace across workspaces. Replicas sharing provider credentials must use the same namespace. Keep the provider throttle below your upstream limits where other apps also use the account. With no Redis URL, only the per-process generation limit applies.
+
+`FULCRUM_GENERATION_TIMEOUT_SECONDS` starts at HTTP admission for native generation and OpenAI-compatible chat, including streaming. It covers routing, provider attempts, backoff, and the HTTP response. Fulcrum returns `504` before response headers or terminates an established stream with a timeout event. Cleanup can continue after the response deadline, and the process slot stays held until cleanup exits. `FULCRUM_GENERATION_ATTEMPT_TIMEOUT_SECONDS` also caps individual provider calls.
+
+The token bucket uses a new Redis key format. Upgrade all API replicas together if shared quota enforcement must be continuous during rollout. The new buckets start full.
 
 ## Run checks
 

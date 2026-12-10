@@ -1,52 +1,136 @@
 import logging
 from dataclasses import dataclass
 from hashlib import sha256
+from uuid import uuid4
 
 from anyio import CancelScope
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from fulcrum.execution.limits import RateLimitExceeded, RateLimiterUnavailable
+from fulcrum.execution.limits import ProviderCapacityExceeded, RateLimitExceeded, RateLimiterUnavailable
 
 
 logger = logging.getLogger(__name__)
-# Charge both scopes, or neither. Redis time keeps workers on the same window.
-_CHARGE = """
-local now = tonumber(redis.call('TIME')[1])
-local window = math.floor(now / 60)
-local resets = (window + 1) * 60
-local metric = ARGV[1]
-local amount = tonumber(ARGV[2])
-for i, key in ipairs(KEYS) do
-    local limit = tonumber(ARGV[i + 2])
-    local count = tonumber(redis.call('HGET', key, metric)) or 0
-    if tonumber(redis.call('HGET', key, 'window')) ~= window then count = 0 end
-    if amount > limit then
-        return {-1, window}
-    end
-    if count + amount > limit then
-        return {resets - now, window}
-    end
+
+# Store integer units: a token is 60,000 units, so a rate per minute is also
+# the number of units refilled per millisecond. Redis is the shared clock.
+_BUCKETS = """
+local stamp = redis.call('TIME')
+local now = tonumber(stamp[1]) * 1000 + math.floor(tonumber(stamp[2]) / 1000)
+local unit = 60000
+local function balance(key, capacity, rate)
+    local state = redis.call('HMGET', key, 'balance', 'updated')
+    if not state[1] then return capacity * unit end
+    return math.min(capacity * unit, tonumber(state[1]) + math.max(0, now - tonumber(state[2])) * rate)
 end
-for _, key in ipairs(KEYS) do
-    if tonumber(redis.call('HGET', key, 'window')) ~= window then
-        redis.call('DEL', key)
-        redis.call('HSET', key, 'window', window)
-    end
-    redis.call('HINCRBY', key, metric, amount)
-    redis.call('EXPIREAT', key, resets)
-end
-return {0, window}
-"""
-_SETTLE = """
-local window = tonumber(ARGV[1])
-local delta = tonumber(ARGV[2])
-for _, key in ipairs(KEYS) do
-    if tonumber(redis.call('HGET', key, 'window')) == window then
-        redis.call('HINCRBY', key, 'tokens', delta)
-    end
+local function save(key, amount, capacity, rate)
+    redis.call('HSET', key, 'balance', string.format('%.0f', amount), 'updated', now)
+    redis.call('PEXPIRE', key, math.max(unit, math.ceil((capacity * unit - amount) / rate)))
 end
 """
+
+_TAKE = _BUCKETS + """
+local count, id, receipt_ttl, slots, lease_ms =
+    tonumber(ARGV[1]), ARGV[2], tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5])
+local lease = slots > 0 and KEYS[#KEYS]
+local waiting = 0
+local balances = {}
+for i = 1, count do
+    local offset = 5 + (i - 1) * 3
+    local rate, capacity, cost = tonumber(ARGV[offset + 1]), tonumber(ARGV[offset + 2]), tonumber(ARGV[offset + 3])
+    if cost > capacity then return {-1, 0} end
+    balances[i] = balance(KEYS[i], capacity, rate) - cost * unit
+    if balances[i] < 0 then waiting = math.max(waiting, math.ceil(-balances[i] / rate / 1000)) end
+end
+if waiting > 0 then return {1, waiting} end
+if lease then
+    redis.call('ZREMRANGEBYSCORE', lease, '-inf', now)
+    if redis.call('ZCARD', lease) >= slots then
+        -- A completion can free a slot before the lease expires.
+        return {2, 1}
+    end
+end
+for i = 1, count do
+    local offset = 5 + (i - 1) * 3
+    save(KEYS[i], balances[i], tonumber(ARGV[offset + 2]), tonumber(ARGV[offset + 1]))
+end
+if receipt_ttl > 0 then redis.call('SET', KEYS[count + 1], '1', 'PX', receipt_ttl) end
+if lease then
+    redis.call('ZADD', lease, now + lease_ms, id)
+    local tail = redis.call('ZRANGE', lease, -1, -1, 'WITHSCORES')
+    redis.call('PEXPIREAT', lease, tonumber(tail[2]))
+end
+return {0, 0}
+"""
+
+_SETTLE = _BUCKETS + """
+if redis.call('DEL', KEYS[#KEYS]) == 0 then return end
+for i = 1, #KEYS - 1 do
+    local offset = (i - 1) * 3
+    local rate, capacity, refund = tonumber(ARGV[offset + 1]), tonumber(ARGV[offset + 2]), tonumber(ARGV[offset + 3])
+    local amount = math.min(capacity * unit, balance(KEYS[i], capacity, rate) + refund * unit)
+    save(KEYS[i], amount, capacity, rate)
+end
+"""
+
+
+@dataclass(frozen=True)
+class Bucket:
+    key: str
+    rate: int
+    capacity: int
+
+
+class RedisBuckets:
+    def __init__(self, redis: Redis, receipt_seconds: int = 86_400) -> None:
+        self._redis = redis
+        self._receipt_ms = receipt_seconds * 1000
+
+    async def take(
+        self, charges: tuple[tuple[Bucket, int], ...], *,
+        receipt_prefix: str | None = None,
+        lease: tuple[str, int, int] | None = None,
+    ) -> str:
+        if any(amount > bucket.capacity for bucket, amount in charges):
+            raise RateLimitExceeded(None)
+        reservation = uuid4().hex
+        keys = [bucket.key for bucket, _ in charges]
+        if receipt_prefix:
+            keys.append(f"{receipt_prefix}:{reservation}")
+        if lease:
+            keys.append(lease[0])
+        args = [value for bucket, amount in charges for value in (bucket.rate, bucket.capacity, amount)]
+        try:
+            code, retry = await self._redis.eval(
+                _TAKE, len(keys), *keys, len(charges), reservation,
+                self._receipt_ms if receipt_prefix else 0, lease[1] if lease else 0, lease[2] if lease else 0, *args,
+            )
+        except RedisError as error:
+            raise RateLimiterUnavailable from error
+        if code == 2:
+            raise ProviderCapacityExceeded(retry)
+        if code:
+            raise RateLimitExceeded(retry if retry else None)
+        return reservation
+
+    async def settle(self, buckets: tuple[Bucket, ...], receipt: str, refund: int) -> None:
+        await self.settle_adjustments(tuple((bucket, refund) for bucket in buckets), receipt)
+
+    async def settle_adjustments(self, adjustments: tuple[tuple[Bucket, int], ...], receipt: str) -> None:
+        keys = [bucket.key for bucket, _ in adjustments] + [receipt]
+        args = [value for bucket, refund in adjustments for value in (bucket.rate, bucket.capacity, refund)]
+        try:
+            with CancelScope(shield=True):
+                await self._redis.eval(_SETTLE, len(keys), *keys, *args)
+        except RedisError:
+            logger.warning("Token quota reconciliation failed.")
+
+    async def release(self, lease_key: str, reservation: str) -> None:
+        try:
+            with CancelScope(shield=True):
+                await self._redis.zrem(lease_key, reservation)
+        except RedisError:
+            logger.warning("Provider lease release failed. It will expire.")
 
 
 @dataclass(frozen=True)
@@ -57,57 +141,55 @@ class RateLimits:
     caller_tokens: int
     login_attempts: int = 10
     total_login_attempts: int = 120
+    workspace_request_burst: int | None = None
+    caller_request_burst: int | None = None
+    workspace_token_burst: int | None = None
+    caller_token_burst: int | None = None
 
 
 class RedisRateLimiter:
-    def __init__(self, redis: Redis, limits: RateLimits, namespace: str) -> None:
-        self._redis = redis
+    def __init__(self, redis: Redis, limits: RateLimits, namespace: str, *, receipt_seconds: int = 86_400) -> None:
+        self._buckets = RedisBuckets(redis, receipt_seconds)
         self._limits = limits
-        self._namespace = namespace
+        self._namespace = f"{namespace}:bucket:v2"
 
     def for_caller(self, workspace: str, caller: str) -> "CallerQuota":
         prefix = f"{self._namespace}:{{{workspace}}}"
-        return CallerQuota(self._redis, (f"{prefix}:workspace", f"{prefix}:{caller}"), self._limits)
-
+        limits = self._limits
+        return CallerQuota(
+            self._buckets, f"{prefix}:{caller}:receipt",
+            (
+                Bucket(f"{prefix}:workspace:rpm", limits.workspace_requests, limits.workspace_request_burst or limits.workspace_requests),
+                Bucket(f"{prefix}:{caller}:rpm", limits.caller_requests, limits.caller_request_burst or limits.caller_requests),
+            ), (
+                Bucket(f"{prefix}:workspace:tpm", limits.workspace_tokens, limits.workspace_token_burst or limits.workspace_tokens),
+                Bucket(f"{prefix}:{caller}:tpm", limits.caller_tokens, limits.caller_token_burst or limits.caller_tokens),
+            ),
+        )
 
     async def admit_login(self, username: str) -> None:
         identity = sha256(username.strip().lower().encode()).hexdigest()
         prefix = f"{self._namespace}:{{login}}"
-        keys = (f"{prefix}:total", f"{prefix}:account:{identity}")
-        await _charge(self._redis, keys, "requests", 1, self._limits.total_login_attempts, self._limits.login_attempts)
-
-
-async def _charge(redis: Redis, keys: tuple[str, str], metric: str, amount: int, total: int, caller: int) -> int:
-    # A bound check before Redis also keeps unbounded user integers out of Lua.
-    if amount > min(total, caller):
-        raise RateLimitExceeded(None)
-    try:
-        retry, window = await redis.eval(_CHARGE, len(keys), *keys, metric, amount, total, caller)
-    except RedisError as error:
-        raise RateLimiterUnavailable from error
-    if retry != 0:
-        raise RateLimitExceeded(retry if retry > 0 else None)
-    return window
+        total, account = self._limits.total_login_attempts, self._limits.login_attempts
+        await self._buckets.take((
+            (Bucket(f"{prefix}:total", total, total), 1),
+            (Bucket(f"{prefix}:account:{identity}", account, account), 1),
+        ))
 
 
 @dataclass(frozen=True)
 class CallerQuota:
-    _redis: Redis
-    _keys: tuple[str, str]
-    _limits: RateLimits
+    _buckets: RedisBuckets
+    _receipt_prefix: str
+    _requests: tuple[Bucket, Bucket]
+    _tokens: tuple[Bucket, Bucket]
 
     async def request(self) -> None:
-        await _charge(self._redis, self._keys, "requests", 1, self._limits.workspace_requests, self._limits.caller_requests)
+        await self._buckets.take(tuple((bucket, 1) for bucket in self._requests))
 
-    async def reserve(self, tokens: int) -> int:
-        return await _charge(self._redis, self._keys, "tokens", tokens, self._limits.workspace_tokens, self._limits.caller_tokens)
+    async def reserve(self, tokens: int) -> str:
+        return await self._buckets.take(tuple((bucket, tokens) for bucket in self._tokens),
+                                        receipt_prefix=self._receipt_prefix)
 
-    async def settle(self, window: int, reserved: int, actual: int) -> None:
-        if reserved == actual:
-            return
-        try:
-            with CancelScope(shield=True):
-                await self._redis.eval(_SETTLE, len(self._keys), *self._keys, window, actual - reserved)
-        except RedisError:
-            # A failed settlement must not discard a successful provider response.
-            logger.warning("Token quota reconciliation failed.")
+    async def settle(self, reservation: str, reserved: int, actual: int) -> None:
+        await self._buckets.settle(self._tokens, f"{self._receipt_prefix}:{reservation}", reserved - actual)

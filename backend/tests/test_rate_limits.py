@@ -1,11 +1,9 @@
 import asyncio
 import os
-import time
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from redis import Redis as SyncRedis
 from redis.asyncio import Redis
 
 from fulcrum.config import Settings
@@ -26,10 +24,6 @@ def redis_url():
     url = os.environ.get("FULCRUM_TEST_REDIS_URL")
     if not url:
         pytest.skip("Set FULCRUM_TEST_REDIS_URL to run against Redis.")
-    with SyncRedis.from_url(url) as redis:
-        seconds_left = 60 - redis.time()[0] % 60
-    if seconds_left < 6:
-        time.sleep(seconds_left)
     return url
 
 
@@ -72,27 +66,49 @@ async def test_atomic_concurrency_and_independent_workspaces(redis_url):
 
 
 @pytest.mark.anyio
-async def test_token_reconciliation_charges_overage_and_ignores_old_windows(redis_url):
+async def test_token_reconciliation_charges_overage_and_is_idempotent(redis_url):
     namespace = f"fulcrum:test:{uuid4().hex}"
     async with Redis.from_url(redis_url) as redis:
         limiter = RedisRateLimiter(redis, RateLimits(10, 10, 100, 70), namespace)
         one = limiter.for_caller("a", "key:one")
         two = limiter.for_caller("a", "key:two")
-        window = await one.reserve(60)
-        await one.settle(window, 60, 35)
+        first = await one.reserve(60)
+        await one.settle(first, 60, 35)
+        await one.settle(first, 60, 0)
         with pytest.raises(RateLimitExceeded):
             await two.reserve(70)
-        assert await two.reserve(65) == window
-        await two.settle(window, 65, 68)
+        second = await two.reserve(65)
+        assert first != second
+        await two.settle(second, 65, 68)
         with pytest.raises(RateLimitExceeded):
             await one.reserve(1)
-        assert int(await redis.hget(f"{namespace}:{{a}}:workspace", "tokens")) == 103
+        key = f"{namespace}:bucket:v2:{{a}}:workspace:tpm"
+        assert int(await redis.hget(key, "balance")) < 0
+        before = await redis.hget(key, "balance")
+        await two.settle(second, 65, 0)
+        assert await redis.hget(key, "balance") == before
 
-        # Simulate rollover after an in-flight attempt, without waiting a minute.
-        for name in ("workspace", "key:two"):
-            await redis.hset(f"{namespace}:{{a}}:{name}", mapping={"window": window + 1, "tokens": 10})
-        await two.settle(window, 65, 0)
-        assert int(await redis.hget(f"{namespace}:{{a}}:workspace", "tokens")) == 10
+
+@pytest.mark.anyio
+async def test_bucket_refills_gradually_and_rejects_both_scopes_atomically(redis_url):
+    namespace = f"fulcrum:test:{uuid4().hex}"
+    async with Redis.from_url(redis_url) as redis:
+        limiter = RedisRateLimiter(redis, RateLimits(12, 12, 120, 120, caller_request_burst=1), namespace)
+        one = limiter.for_caller("a", "key:one")
+        two = limiter.for_caller("a", "key:two")
+        await one.request()
+        with pytest.raises(RateLimitExceeded) as denied:
+            await one.request()
+        assert 1 <= denied.value.retry_after <= 5
+        workspace_key = f"{namespace}:bucket:v2:{{a}}:workspace:rpm"
+        assert int(await redis.hget(workspace_key, "balance")) == 11 * 60_000
+        key = f"{namespace}:bucket:v2:{{a}}:key:one:rpm"
+        seconds, micros = await redis.time()
+        await redis.hset(key, "updated", seconds * 1000 + micros // 1000 - 5000)
+        await one.request()
+        with pytest.raises(RateLimitExceeded):
+            await one.request()
+        await two.request()
 
 
 def test_http_request_limits_apply_to_sessions_and_keys_and_survive_rotation(tmp_path, redis_url):

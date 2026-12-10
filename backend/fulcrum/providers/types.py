@@ -76,6 +76,9 @@ class ErrorKind(StrEnum):
     BILLING_UNAVAILABLE = "billing_unavailable"
     TOKEN_LIMIT_EXCEEDED = "token_limit_exceeded"
     RATE_LIMITER_UNAVAILABLE = "rate_limiter_unavailable"
+    PROVIDER_QUOTA_EXCEEDED = "provider_quota_exceeded"
+    PROVIDER_CAPACITY_EXCEEDED = "provider_capacity_exceeded"
+    PROVIDER_LIMITER_UNAVAILABLE = "provider_limiter_unavailable"
     CIRCUIT_OPEN = "circuit_open"
     PROVIDER_HEALTH_UNAVAILABLE = "provider_health_unavailable"
     CLIENT_DISCONNECTED = "client_disconnected"
@@ -98,6 +101,9 @@ _ERROR_MESSAGES = {
     ErrorKind.BILLING_UNAVAILABLE: "Billing could not reserve funds for the attempt.",
     ErrorKind.TOKEN_LIMIT_EXCEEDED: "The next attempt exceeds the workspace or caller token limit.",
     ErrorKind.RATE_LIMITER_UNAVAILABLE: "Rate limiting is temporarily unavailable.",
+    ErrorKind.PROVIDER_QUOTA_EXCEEDED: "The next attempt would exceed a shared provider quota.",
+    ErrorKind.PROVIDER_CAPACITY_EXCEEDED: "The provider has no generation slots available.",
+    ErrorKind.PROVIDER_LIMITER_UNAVAILABLE: "Shared provider admission is unavailable.",
     ErrorKind.GENERATION_FAILED: "Generation failed unexpectedly.",
     ErrorKind.CLIENT_DISCONNECTED: "The client disconnected before generation finished.",
     ErrorKind.PROVIDER_HEALTH_UNAVAILABLE: "Shared provider health is temporarily unavailable.",

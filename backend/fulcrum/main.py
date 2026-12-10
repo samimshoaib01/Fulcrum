@@ -18,7 +18,9 @@ from fulcrum.compat.openai import api as openai_api
 from fulcrum.config import Settings
 from fulcrum.evaluation.api import api as benchmarks_api
 from fulcrum.execution import ModelExecutor, ProviderCircuitBreaker, RetryPolicy
+from fulcrum.execution.admission import GenerationAdmission, GenerationAdmissionMiddleware
 from fulcrum.execution.shared_health import RedisProviderCircuitBreaker
+from fulcrum.execution.provider_limits import ProviderLimits
 from fulcrum.experiments.api import api as experiments_api
 from fulcrum.model_catalog import Provider, load_model_catalog
 from fulcrum.model_catalog.api import api as models_api
@@ -26,7 +28,7 @@ from fulcrum.observability import InstrumentHTTP, Observability
 from fulcrum.overview.api import OverviewUpdates, api as overview_api
 from fulcrum.prompt_analysis import create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
-from fulcrum.rate_limits import RateLimits, RedisRateLimiter
+from fulcrum.rate_limits import RateLimits, RedisBuckets, RedisRateLimiter
 from fulcrum.routing import ModelRouter
 from fulcrum.routing.api import api as routing_api, diagnostics_api, generation_api
 from fulcrum.routing.learning import ThompsonExploration
@@ -68,6 +70,10 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
         redis = health_redis = None
         app.state.telemetry = telemetry if telemetry is not None else Observability.create(active_settings.otel_enabled)
         app.state.rate_limiter = None
+        app.state.generation_admission = GenerationAdmission(
+            active_settings.generation_max_inflight, active_settings.generation_timeout_seconds,
+        )
+        provider_limits = None
         try:
             if active_settings.redis_url is not None:
                 redis = Redis.from_url(
@@ -82,8 +88,17 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
                     active_settings.workspace_requests_per_minute, active_settings.caller_requests_per_minute,
                     active_settings.workspace_tokens_per_minute, active_settings.caller_tokens_per_minute,
                     active_settings.login_attempts_per_minute, active_settings.total_login_attempts_per_minute,
+                    active_settings.workspace_request_burst, active_settings.caller_request_burst,
+                    active_settings.workspace_token_burst, active_settings.caller_token_burst,
                 ), active_settings.rate_limit_namespace)
+                provider_limits = ProviderLimits(
+                    RedisBuckets(redis), active_settings.rate_limit_namespace, active_settings.provider_quotas,
+                    active_settings.provider_max_inflight, active_settings.generation_timeout_seconds + 5,
+                )
             catalog = load_model_catalog(settings=active_settings)
+            invalid_quota_scopes = active_settings.provider_quotas.keys() - (set(Provider) | catalog.models.keys())
+            if invalid_quota_scopes:
+                raise ValueError(f"Unknown provider quota scopes: {', '.join(sorted(invalid_quota_scopes))}")
             app.state.model_catalog = catalog
             providers = {Provider(name) for name in active_settings.routing_available_providers}
             app.state.model_router = ModelRouter(catalog, providers)
@@ -122,6 +137,7 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
                             catalog, adapters, timeout_seconds=active_settings.generation_timeout_seconds,
                             attempt_timeout_seconds=active_settings.generation_attempt_timeout_seconds,
                             retry_policy=retry_policy, circuit_breaker=breaker, telemetry=app.state.telemetry,
+                            provider_limits=provider_limits,
                         )
                         return WorkspaceServices(
                             billing_store=BillingStore(engine, catalog, workspace_id),
@@ -147,6 +163,7 @@ def create_app(settings: Settings | None = None, *, telemetry: Observability | N
             app.state.telemetry.shutdown()
 
     app = FastAPI(title="Fulcrum", lifespan=lifespan)
+    app.add_middleware(GenerationAdmissionMiddleware)
     app.add_middleware(InstrumentHTTP)
     app.include_router(auth_api)
     workspace_api = APIRouter(prefix="/workspaces/{workspace_id}", dependencies=[Depends(bind_stores)])
