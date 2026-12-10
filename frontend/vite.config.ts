@@ -7,6 +7,7 @@ export default defineConfig({
     proxy: {
       "/health": "http://127.0.0.1:8000",
       "/billing": "http://127.0.0.1:8000",
+      "/experiments": "http://127.0.0.1:8000",
     },
   },
 });

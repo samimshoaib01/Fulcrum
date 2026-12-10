@@ -346,8 +346,31 @@ Pass `--measurements-db /path/to/calibration.db` to use a read-only SQLite snaps
 
 The JSON report includes a case fingerprint, the model catalog used, per-case decisions, results by task group, and direct comparisons with each fixed baseline. Compare pass rate, mean score, estimated generation cost per pass, and live p95 latency. Live latency covers prompt analysis, routing, and generation, including retries, and excludes grading. Calls without complete usage reduce cost coverage, and the report omits total-cost comparisons when either arm has incomplete coverage.
 
+## Compare routing strategies on live traffic
+
+Create an experiment in **Routing experiments** or with `POST /experiments`. The first arm is the control. Use two to six distinct strategies with allocations totaling 100%. An arm runs a routing preference or a fixed model from the enabled catalog. For example:
+
+```json
+{
+  "name": "Balanced vs fixed model",
+  "grading_sample_percent": 10,
+  "arms": [
+    {"id": "control", "label": "Fixed baseline", "allocation": 50, "fixed_model_id": "mock:reasoning"},
+    {"id": "balanced", "label": "Balanced", "allocation": 50, "preference": "balanced"}
+  ]
+}
+```
+
+For eligible traffic, include the experiment ID and an opaque, stable session or user UUID as `experiment_id` and `experiment_subject_id` in `POST /routing/generate`. Fulcrum persists the pseudonymous assignment so the same subject keeps its arm across requests and restarts. The response includes `experiment.arm_id` and `experiment.grading_sampled` for enrolled requests. Existing budgets, timeouts, capability requirements, and saved user rules still apply. A user-forced model takes precedence. Adaptive feedback scoring and exploration are disabled in experimental routing. Use `PUT /experiments/{id}/stop` to preserve results and send subsequent requests through regular routing.
+
+For a sampled answer, have your evaluator submit `{"passed":true}` or `{"passed":false}` to `PUT /experiments/{id}/requests/{request_id}/grade`. An edit replaces the prior grade. Use `null` to clear it. Give the evaluator the prompt and answer without arm metadata and use the same rubric across arms. Sampled requests that finish without serving an answer count as failures. Prompt and answer text stay out of the experiment database. Existing thumbs feedback is displayed separately from evaluation grades.
+
+`GET /experiments/{id}/results` returns persistent results. Filter by `task` and `complexity` in the API or dashboard. Estimated cost per 1,000 finalized requests includes usage reported by all attempts. Arms with unpriced finalized requests show known spend and coverage separately and have no cost coordinate on the frontier. Quality is the pass rate among graded sampled requests. Use the graded/sample counts to judge coverage, and the approximate 95% intervals to assess precision. Intervals account for repeated requests from the same subject using an effective sample size and are unavailable when only one subject has grades.
+
+The frontier highlights arms for which no other arm is both cheaper or equal in cost and better or equal in quality, with at least one strict improvement. The optional `max_p95_latency_ms` filter constrains the frontier. The dashboard also shows unserved rate and deltas from the control. Experiment endpoints are local-development interfaces. In a shared deployment, scope access and derive subject IDs on the server so clients cannot choose their own assignments or submit unauthorized grades.
+
 ## Database configuration
 
 The default URL is `sqlite:///./fulcrum.db`. SQLite creates the file in `backend/` when the health endpoint first connects, provided you start the server there. To change the URL, copy `backend/.env.example` to `backend/.env` and edit `FULCRUM_DATABASE_URL`, or set it in your shell. Shell settings take precedence.
 
-To use PostgreSQL later, provision a database, install the optional driver with `python -m pip install -e '.[dev,postgres]'` from `backend/`, and set the URL to the form `postgresql+psycopg://user:password@host:5432/dbname`. The backend creates the rule, history, learning, and billing tables on first use. [SQLAlchemy connection URL documentation](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls)
+To use PostgreSQL later, provision a database, install the optional driver with `python -m pip install -e '.[dev,postgres]'` from `backend/`, and set the URL to the form `postgresql+psycopg://user:password@host:5432/dbname`. The backend creates the rule, history, learning, billing, and experiment tables on first use. [SQLAlchemy connection URL documentation](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls)

@@ -79,3 +79,56 @@ p {
 .billing-card details { margin-top: 0.8rem; overflow-x: auto; }
 .billing-card table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
 .billing-card th, .billing-card td { text-align: left; padding: 0.35rem; border-bottom: 1px solid #dee7e1; }
+
+.experiments {
+  margin-top: 2.5rem;
+}
+
+.experiments summary { cursor: pointer; }
+.experiment-form { margin: 0.75rem 0 1.25rem; }
+
+.experiment-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  align-items: end;
+  gap: 0.85rem;
+  margin: 0.9rem 0;
+}
+
+.experiment-arm {
+  padding: 0.6rem 0.8rem 0.8rem;
+  border: 1px solid #c9d7ce;
+  border-radius: 0.4rem;
+}
+
+.experiments label { display: grid; gap: 0.35rem; font-size: 0.9rem; }
+.experiments input, .experiments select, .experiments button {
+  font: inherit;
+  min-width: 0;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid #a5b6a9;
+  border-radius: 0.4rem;
+  background: white;
+  color: inherit;
+}
+
+.experiments button { background: #27513d; color: white; cursor: pointer; }
+.experiments button.experiment-secondary { background: white; color: #27513d; }
+.experiments button:disabled { opacity: 0.6; cursor: default; }
+.experiment-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65rem; }
+.experiment-error { color: #9b2f21; margin: 0.5rem 0; }
+.experiment-enrollment { max-width: 29rem; margin-top: 0.9rem; }
+.experiment-enrollment p, .experiment-empty { margin-top: 0.5rem; }
+.experiment-figure { margin: 1.2rem 0 0; }
+.experiment-figure svg { display: block; }
+.experiment-figure text { fill: #365445; font-size: 12px; }
+.experiment-gridline line { stroke: #ccd8ce; }
+.experiment-frontier { fill: none; stroke: #267351; stroke-width: 2; }
+.experiment-point { fill: #87633c; stroke: #87633c; }
+.experiment-point.efficient { fill: #267351; stroke: #267351; }
+.experiment-figure figcaption { font-size: 0.85rem; color: #365445; }
+.experiment-table-wrap { overflow-x: auto; margin-top: 1rem; }
+.experiment-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.experiment-table caption { text-align: left; font-weight: 600; }
+.experiment-table td, .experiment-table th { border-bottom: 1px solid #ccd8ce; padding: 0.5rem; text-align: left; vertical-align: top; }
+.experiment-table small { display: block; color: #365445; font-weight: normal; }

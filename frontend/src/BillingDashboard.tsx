@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { request } from "./api";
 
 type ProfileSettings = {
   daily_budget_usd: string | null;
@@ -46,16 +47,6 @@ const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD
 
 function usd(amount: string) {
   return money.format(Number(amount));
-}
-
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, { cache: "no-store", ...options });
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    const detail = body?.detail;
-    throw new Error(typeof detail === "string" ? detail : detail?.[0]?.msg ?? "Could not load or save billing data.");
-  }
-  return response.json();
 }
 
 function PeriodCard({ title, usage, timezone }: { title: string; usage: PeriodUsage; timezone: string }) {

@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from fulcrum.billing.api import api as billing_api
 from fulcrum.config import Settings
 from fulcrum.execution import ModelExecutor, ProviderCircuitBreaker, RetryPolicy
+from fulcrum.experiments.api import api as experiments_api
 from fulcrum.model_catalog import Provider, load_model_catalog
 from fulcrum.prompt_analysis import create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
@@ -16,6 +17,7 @@ from fulcrum.routing.api import api as routing_api
 from fulcrum.routing.learning import ThompsonExploration
 from fulcrum.storage.billing import BillingStore
 from fulcrum.storage.database import check_connection, make_engine
+from fulcrum.storage.experiments import ExperimentStore
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
 from fulcrum.storage.routing_history import RoutingHistoryStore
 from fulcrum.storage.routing_rules import RoutingRuleStore
@@ -39,6 +41,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with create_prompt_analyzer(active_settings) as analyzer:
                 async with httpx2.AsyncClient() as provider_client:
                     adapters = make_providers(active_settings, provider_client)
+                    app.state.experiment_store = ExperimentStore(
+                        engine, frozenset(key for key, model in catalog.enabled_models().items() if model.provider in adapters),
+                    )
                     app.state.generation_router = ModelRouter(
                         catalog, adapters.keys(),
                         provider_capabilities={name: adapter.capabilities for name, adapter in adapters.items()},
@@ -66,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Fulcrum", lifespan=lifespan)
     app.include_router(routing_api)
     app.include_router(billing_api)
+    app.include_router(experiments_api)
 
     @app.get(
         "/health",

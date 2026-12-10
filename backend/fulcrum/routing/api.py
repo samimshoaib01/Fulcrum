@@ -1,5 +1,6 @@
 import logging
 from decimal import Decimal
+from time import perf_counter
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -11,6 +12,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from fulcrum.billing.api import RequestBudget, require_profile
 from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
+from fulcrum.experiments.api import assign_subject
+from fulcrum.experiments.types import Assignment, Exposure
 from fulcrum.prompt_analysis import AttachmentKind, PromptAnalysis, PromptAnalyzer
 from fulcrum.providers.types import ErrorKind, Message, estimate_text_tokens
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
@@ -54,10 +57,19 @@ class GenerationResponse(BaseModel):
     routing: RoutingPreview
     execution: ExecutionResult
     billing_profile_id: UUID | None = None
+    experiment: Exposure | None = None
 
 
 class GenerationBody(RoutingPreviewRequest):
     billing_profile_id: UUID | None = None
+    experiment_id: UUID | None = None
+    experiment_subject_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def check_experiment_fields(self) -> Self:
+        if (self.experiment_id is None) != (self.experiment_subject_id is None):
+            raise ValueError("Provide both experiment_id and experiment_subject_id")
+        return self
 
 
 def _get_rules(store: RoutingRuleStore, rule_set_id: UUID) -> SavedRuleSet:
@@ -105,6 +117,7 @@ def _plan(
     request: Request,
     model_router: ModelRouter,
     exploration: ThompsonExploration | None = None,
+    assignment: Assignment | None = None,
 ) -> RoutingPreview:
     analyzer: PromptAnalyzer = request.app.state.prompt_analyzer
     store: MeasuredPerformanceStore = request.app.state.performance_store
@@ -119,8 +132,8 @@ def _plan(
         # A cheap approximation for previews. Callers can supply token counts for the full input.
         input_tokens = estimate_text_tokens(body.prompt)
 
-    learning = {}
-    if not analysis.needs_clarification:
+    learning = None if assignment is not None else {}
+    if learning is not None and not analysis.needs_clarification:
         levels = (analysis.complexity_level, *analysis.plausible_complexity_levels)
         try:
             learning = history.learning_snapshot(analysis.task_type, levels)
@@ -133,11 +146,13 @@ def _plan(
         decision = model_router.route(
             analysis, input_tokens, body, measurements=lookup,
             rules=rules, learning=learning, exploration=exploration,
+            fixed_model_id=assignment.arm.fixed_model_id if assignment else None,
         )
     except SQLAlchemyError:
         available = False
         decision = model_router.route(
             analysis, input_tokens, body, rules=rules, learning=learning, exploration=exploration,
+            fixed_model_id=assignment.arm.fixed_model_id if assignment else None,
         )
 
     return RoutingPreview(
@@ -193,11 +208,20 @@ def update_feedback(request_id: UUID, body: FeedbackUpdate, request: Request) ->
     504: {"model": GenerationResponse, "description": "Generation timed out"},
 })
 async def generate(body: GenerationBody, request: Request, response: Response) -> GenerationResponse:
+    started = perf_counter()
     billing = request.app.state.billing_store
     if body.billing_profile_id is not None:
         await run_in_threadpool(require_profile, billing, body.billing_profile_id)
+    assignment = None
+    if body.experiment_id is not None and body.experiment_subject_id is not None:
+        assignment = await run_in_threadpool(
+            assign_subject, request.app.state.experiment_store, body.experiment_id, body.experiment_subject_id,
+        )
+    if assignment is not None and assignment.arm.preference is not None:
+        body = body.model_copy(update={"preference": assignment.arm.preference})
+    exploration = request.app.state.routing_exploration if assignment is None else None
     plan = await run_in_threadpool(
-        _plan, body, request, request.app.state.generation_router, request.app.state.routing_exploration,
+        _plan, body, request, request.app.state.generation_router, exploration, assignment,
     )
     history: RoutingHistoryStore = request.app.state.routing_history_store
     snapshot = plan.model_dump(mode="json")
@@ -208,6 +232,7 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
             history.begin, plan.analysis.task_type,
             plan.decision.ranking_level or plan.analysis.complexity_level,
             snapshot,
+            assignment=assignment,
         )
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Routing history is unavailable. Generation did not start.") from error
@@ -217,6 +242,7 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
     if body.billing_profile_id is not None:
         budget = RequestBudget(billing, body.billing_profile_id, request_id, plan.decision.required_capabilities)
     execution = await executor.generate(plan.decision, (Message("user", body.prompt),), budget=budget)
+    experiment_duration = round((perf_counter() - started) * 1000) if assignment is not None else None
     served = next((item for item in plan.decision.candidates if item.model_id == execution.served_model_id), None)
     history_saved = True
     try:
@@ -226,6 +252,7 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
             jsonable_encoder(execution.error),
             served.model_id if served is not None else None,
             served.provider_model if served is not None else None,
+            **({"experiment_latency_ms": experiment_duration} if assignment is not None else {}),
         )
     except SQLAlchemyError:
         # Return any paid response and leave the original history entry pending.
@@ -241,4 +268,5 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
     return GenerationResponse(
         request_id=request_id, history_saved=history_saved, routing=plan, execution=execution,
         billing_profile_id=body.billing_profile_id,
+        experiment=assignment.exposure(request_id) if assignment is not None else None,
     )

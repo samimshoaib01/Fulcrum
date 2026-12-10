@@ -13,9 +13,12 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.schema import CreateIndex, CreateTable
 
+from fulcrum.experiments.types import Assignment
 from fulcrum.model_catalog import MeasuredValue, ModelMeasurements
 from fulcrum.prompt_analysis import ComplexityLevel, TaskType
 from fulcrum.routing.learning import FeedbackCounts, LearningSnapshot
+
+from .experiment_tables import exposures
 
 
 class Rating(StrEnum):
@@ -98,11 +101,18 @@ class RoutingHistoryStore:
             self._initialized = True
 
     def begin(
-        self, task: TaskType, complexity: ComplexityLevel, routing: dict[str, Any],
+        self, task: TaskType, complexity: ComplexityLevel, routing: dict[str, Any], *, assignment: Assignment | None = None,
     ) -> UUID:
         self._initialize()
         request_id = uuid4()
         with self._engine.begin() as connection:
+            if assignment is not None:
+                exposure = assignment.exposure(request_id)
+                connection.execute(exposures.insert().values(
+                    request_id=str(request_id), experiment_id=str(exposure.experiment_id),
+                    subject_key=assignment.subject_key, arm_id=exposure.arm_id, grading_sampled=exposure.grading_sampled,
+                ))
+                routing = {**routing, "experiment": exposure.model_dump(mode="json")}
             connection.execute(_history.insert().values(
                 id=str(request_id), created_at=datetime.now(timezone.utc), status="pending",
                 task=task.value, complexity=complexity.value, routing=routing, attempts=[],
@@ -112,6 +122,7 @@ class RoutingHistoryStore:
     def finish(
         self, request_id: UUID, status: str, attempts: list[dict[str, Any]],
         error: dict[str, Any] | None, served_model_id: str | None, served_provider_model: str | None,
+        *, experiment_latency_ms: int | None = None,
     ) -> None:
         with self._engine.begin() as connection:
             entry = connection.execute(_history.update().where(
@@ -120,6 +131,10 @@ class RoutingHistoryStore:
                 status=status, attempts=attempts, error=error,
                 served_model_id=served_model_id, served_provider_model=served_provider_model,
             ).returning(_history.c.task, _history.c.complexity)).first()
+            if entry is not None and experiment_latency_ms is not None:
+                connection.execute(exposures.update().where(exposures.c.request_id == str(request_id)).values(
+                    elapsed_ms=experiment_latency_ms,
+                ))
             if entry is not None and served_model_id is not None and served_provider_model is not None:
                 insert = sqlite_insert if connection.dialect.name == "sqlite" else postgres_insert
                 connection.execute(insert(_state).values(
