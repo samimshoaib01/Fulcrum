@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { request } from "./api";
+import { ExportButtons } from "./exports";
 
 type ProfileSettings = {
   daily_budget_usd: string | null;
@@ -213,12 +214,16 @@ export function BillingDashboard() {
             </label>
             <button type="button" onClick={() => { setError(""); setRefresh((version) => version + 1); }}>Refresh spend</button>
           </div>
-          {report && (
+          {report && (<>
+            <ExportButtons name="fulcrum-spend" data={report} rows={(["daily", "monthly"] as const).flatMap((period) => {
+              const { models, ...totals } = report[period];
+              return [{ period, ...totals }, ...models.map((row) => ({ period, ...row }))];
+            })} />
             <div className="billing-grid">
               <PeriodCard title="Today" usage={report.daily} timezone={report.profile.timezone} />
               <PeriodCard title="This month" usage={report.monthly} timezone={report.profile.timezone} />
             </div>
-          )}
+          </>)}
         </>
       )}
     </section>

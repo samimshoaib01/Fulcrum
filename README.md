@@ -209,6 +209,16 @@ Open **Requests** in the React app to browse generation history. Filter by task,
 
 The corresponding API routes are `GET /routing/requests` and `POST /routing/compare`. Pass the history response's `next_cursor` as `before` to fetch the next page, keeping the same filters.
 
+## Explore models, build rules, and export results
+
+Open **Models & providers** to compare catalog rates, context windows, effective capabilities, and provider circuit health. Pick a task and difficulty to see which latency and quality values are measured and how many ratings inform learned quality.
+
+In **Rules**, add and reorder model preferences, forced choices, exclusions, and request cost caps. **Compare with draft** applies unsaved rules to a routing preview and shows the route with and without the rules. Saving creates or replaces the selected rule set. **Open in Playground** carries its ID into the next generation settings.
+
+In **Benchmarks**, import a JSON report from the evaluation CLI, or add `--save-run` to an evaluation command to save its summary directly to the configured database. The dashboard stores summaries and group metrics. The CLI's full JSON output also contains per-case results. Choose a task group and fixed-model baseline to compare pass rates, known cost, cost per pass, and live p95 latency.
+
+CSV and JSON are available on the dashboard data panels. A Requests list export includes every row matching the active filters. A benchmark CSV uses the selected group, and a benchmark JSON contains the saved summary for the full run and can be reimported. The theme switch in the header saves the light or dark choice in the browser.
+
 ## Save routing rules
 
 Create an ordered rule set with `POST /routing/rule-sets`. A rule can match a task, a complexity level, or both. Leave out `when` for a rule that applies to every classifiable request. A complexity condition applies when that level is the only plausible one.

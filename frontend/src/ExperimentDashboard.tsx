@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { request } from "./api";
+import { ExportButtons } from "./exports";
 import { ExperimentChart } from "./ExperimentChart";
 import { count, percent, usd, type Experiment, type ExperimentReport } from "./experimentTypes";
 
@@ -230,7 +231,15 @@ export function ExperimentDashboard() {
           <label>Experiment ID <input readOnly value={current.id} /></label>
           <p>Send this ID and a stable <code>experiment_subject_id</code> with generation requests.</p>
         </aside>
-        {report && <><ExperimentChart report={report} /><ResultTable report={report} /></>}
+        {report && <>
+          <ExportButtons name="fulcrum-experiment" data={{ task, complexity, ...report }} rows={report.arms.map(
+            ({ quality_interval_95, dominated_by, ...row }) => ({
+              ...row, task, complexity, quality_lower_95: quality_interval_95?.[0], quality_upper_95: quality_interval_95?.[1],
+              dominated_by: dominated_by.join(", "),
+            }),
+          )} />
+          <ExperimentChart report={report} /><ResultTable report={report} />
+        </>}
       </>}
     </section>
   );

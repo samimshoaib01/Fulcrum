@@ -13,13 +13,13 @@ function isGeneration(value: unknown): value is Generation {
   return typeof value === "object" && value !== null && "request_id" in value && "routing" in value && "execution" in value;
 }
 
-export function Playground() {
+export function Playground({ initialRuleSetId = "" }: { initialRuleSetId?: string }) {
   const [prompt, setPrompt] = useState("");
   const [preference, setPreference] = useState<Preference>("balanced");
   const [maxTokens, setMaxTokens] = useState("512");
   const [budget, setBudget] = useState("");
   const [quality, setQuality] = useState("");
-  const [rules, setRules] = useState("");
+  const [rules, setRules] = useState(initialRuleSetId);
   const [billing, setBilling] = useState(() => window.localStorage.getItem("fulcrum.billing-profile") ?? "");
   const [plans, setPlans] = useState<Plan[]>([]);
   const [run, setRun] = useState<Generation | null>(null);

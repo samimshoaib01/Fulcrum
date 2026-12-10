@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -24,9 +25,10 @@ from fulcrum.storage.routing_history import (
 )
 from fulcrum.storage.routing_rules import RoutingRuleStore, UnknownRuleModel
 
+from .history_export import export_history
 from .learning import ThompsonExploration
 from .router import ModelRouter
-from .rules import RoutingRules, SavedRuleSet
+from .rules import RoutingRule, RoutingRules, SavedRuleSet
 from .types import Preference, RoutingDecision, RoutingOptions
 
 
@@ -53,6 +55,15 @@ class RoutingPreview(BaseModel):
     input_tokens_source: Literal["estimate", "provided"]
     measurements_available: bool
     rule_set_id: UUID | None = None
+
+
+class DraftRulePreview(RoutingPreviewRequest):
+    rules: tuple[RoutingRule, ...]
+
+
+class RuleComparison(BaseModel):
+    baseline: RoutingPreview
+    draft: RoutingPreview
 
 
 class GenerationResponse(BaseModel):
@@ -97,6 +108,15 @@ def create_rule_set(body: RoutingRules, request: Request) -> SavedRuleSet:
         raise HTTPException(status_code=503, detail="Saved routing rules are unavailable.") from error
 
 
+@api.get("/rule-sets")
+def list_rule_sets(request: Request) -> list[SavedRuleSet]:
+    store: RoutingRuleStore = request.app.state.routing_rule_store
+    try:
+        return store.list()
+    except (SQLAlchemyError, ValidationError) as error:
+        raise HTTPException(status_code=503, detail="Saved routing rules are unavailable.") from error
+
+
 @api.get("/rule-sets/{rule_set_id}")
 def get_rule_set(rule_set_id: UUID, request: Request) -> SavedRuleSet:
     return _get_rules(request.app.state.routing_rule_store, rule_set_id)
@@ -123,6 +143,8 @@ def _plans(
     preferences: tuple[Preference, ...],
     exploration: ThompsonExploration | None = None,
     assignment: Assignment | None = None,
+    *,
+    draft_rules: RoutingRules | None = None,
 ) -> list[RoutingPreview]:
     analyzer: PromptAnalyzer = request.app.state.prompt_analyzer
     store: MeasuredPerformanceStore = request.app.state.performance_store
@@ -145,7 +167,9 @@ def _plans(
         except SQLAlchemyError:
             logger.warning("Routing feedback state is unavailable.")
 
-    options = [body.model_copy(update={"preference": preference}) for preference in preferences]
+    rule_variants = (None, draft_rules) if draft_rules is not None else (rules,) * len(preferences)
+    options = [(body.model_copy(update={"preference": preference}), variant)
+               for preference, variant in zip(preferences, rule_variants, strict=True)]
     try:
         lookup = store.lookup(history) if not analysis.needs_clarification else None
         available = lookup is not None
@@ -153,15 +177,15 @@ def _plans(
             lookup = cache(lookup)
         decisions = [model_router.route(
             analysis, input_tokens, option, measurements=lookup,
-            rules=rules, learning=learning, exploration=exploration,
+            rules=variant, learning=learning, exploration=exploration,
             fixed_model_id=assignment.arm.fixed_model_id if assignment else None,
-        ) for option in options]
+        ) for option, variant in options]
     except SQLAlchemyError:
         available = False
         decisions = [model_router.route(
-            analysis, input_tokens, option, rules=rules, learning=learning, exploration=exploration,
+            analysis, input_tokens, option, rules=variant, learning=learning, exploration=exploration,
             fixed_model_id=assignment.arm.fixed_model_id if assignment else None,
-        ) for option in options]
+        ) for option, variant in options]
 
     return [RoutingPreview(
         analysis=analysis,
@@ -182,10 +206,44 @@ def compare_routes(body: RoutingPreviewRequest, request: Request) -> list[Routin
     return _plans(body, request, request.app.state.generation_router, tuple(Preference))
 
 
+@api.post("/rule-sets/preview")
+def preview_rule_draft(body: DraftRulePreview, request: Request) -> RuleComparison:
+    if body.rule_set_id is not None:
+        raise HTTPException(422, "Provide draft rules without a saved rule set ID.")
+    try:
+        rules = RoutingRules(rules=body.rules)
+        request.app.state.routing_rule_store.validate_models(rules)
+    except (UnknownRuleModel, ValidationError) as error:
+        raise HTTPException(422, str(error)) from error
+    baseline, draft = _plans(
+        body, request, request.app.state.generation_router, (body.preference, body.preference), draft_rules=rules,
+    )
+    return RuleComparison(baseline=baseline, draft=draft)
+
+
 @api.get("/provider-health")
 def provider_health(request: Request) -> tuple[ProviderHealth, ...]:
     executor: ModelExecutor = request.app.state.model_executor
     return executor.provider_health()
+
+
+@api.get("/requests/export")
+def download_history(
+    request: Request, format: Literal["csv", "json"] = "csv", task: TaskType | None = None,
+    complexity: ComplexityLevel | None = None, status: RequestStatus | None = None,
+    served_model_id: Annotated[str | None, Query(max_length=200)] = None,
+) -> StreamingResponse:
+    store: RoutingHistoryStore = request.app.state.routing_history_store
+    filters = {"task": task, "complexity": complexity, "status": status, "served_model_id": served_model_id}
+    try:
+        first = store.list_requests(limit=100, **filters)
+    except SQLAlchemyError as error:
+        raise HTTPException(503, "Routing history is unavailable.") from error
+    return StreamingResponse(
+        export_history(store, first, format, filters),
+        media_type="text/csv; charset=utf-8" if format == "csv" else "application/json",
+        headers={"Content-Disposition": f'attachment; filename="fulcrum-requests.{format}"'},
+    )
 
 
 @api.get("/requests/{request_id}")

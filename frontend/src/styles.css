@@ -1,7 +1,7 @@
 :root {
   font-family: system-ui, sans-serif;
-  color: #182720;
-  background: #f2f5f0;
+  color: var(--ink);
+  background: var(--canvas);
 }
 
 body {
@@ -21,7 +21,7 @@ h1 {
 
 p {
   margin: 0;
-  color: #365445;
+  color: var(--muted-ink);
 }
 
 .billing {
@@ -44,9 +44,9 @@ p {
 
 .billing input, .billing select, .billing button {
   font: inherit;
-  background: white;
+  background: var(--surface);
   color: inherit;
-  border: 1px solid #a5b6a9;
+  border: 1px solid var(--field-outline);
   border-radius: 0.4rem;
   padding: 0.6rem;
   min-width: 0;
@@ -54,7 +54,7 @@ p {
 
 .billing button {
   justify-self: start;
-  background: #27513d;
+  background: var(--green-action);
   color: white;
   cursor: pointer;
 }
@@ -63,12 +63,12 @@ p {
 .billing-toolbar { margin-top: 1rem; }
 .profile-picker { margin-bottom: 1rem; }
 .billing .profile-id { max-width: 24rem; }
-.billing [role="alert"] { color: #9b2f21; margin-bottom: 0.75rem; }
+.billing [role="alert"] { color: var(--negative); margin-bottom: 0.75rem; }
 
 .billing-card {
   align-self: start;
-  background: white;
-  border: 1px solid #c9d7ce;
+  background: var(--surface);
+  border: 1px solid var(--outline);
   border-radius: 0.6rem;
   padding: 1rem;
 }
@@ -78,7 +78,7 @@ p {
 .billing-card dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .billing-card details { margin-top: 0.8rem; overflow-x: auto; }
 .billing-card table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
-.billing-card th, .billing-card td { text-align: left; padding: 0.35rem; border-bottom: 1px solid #dee7e1; }
+.billing-card th, .billing-card td { text-align: left; padding: 0.35rem; border-bottom: 1px solid var(--outline); }
 
 .experiments {
   margin-top: 2.5rem;
@@ -97,7 +97,7 @@ p {
 
 .experiment-arm {
   padding: 0.6rem 0.8rem 0.8rem;
-  border: 1px solid #c9d7ce;
+  border: 1px solid var(--outline);
   border-radius: 0.4rem;
 }
 
@@ -106,29 +106,29 @@ p {
   font: inherit;
   min-width: 0;
   padding: 0.55rem 0.65rem;
-  border: 1px solid #a5b6a9;
+  border: 1px solid var(--field-outline);
   border-radius: 0.4rem;
-  background: white;
+  background: var(--surface);
   color: inherit;
 }
 
-.experiments button { background: #27513d; color: white; cursor: pointer; }
-.experiments button.experiment-secondary { background: white; color: #27513d; }
+.experiments button { background: var(--green-action); color: white; cursor: pointer; }
+.experiments button.experiment-secondary { background: var(--surface); color: var(--green-action); }
 .experiments button:disabled { opacity: 0.6; cursor: default; }
 .experiment-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.65rem; }
-.experiment-error { color: #9b2f21; margin: 0.5rem 0; }
+.experiment-error { color: var(--negative); margin: 0.5rem 0; }
 .experiment-enrollment { max-width: 29rem; margin-top: 0.9rem; }
 .experiment-enrollment p, .experiment-empty { margin-top: 0.5rem; }
 .experiment-figure { margin: 1.2rem 0 0; }
 .experiment-figure svg { display: block; }
-.experiment-figure text { fill: #365445; font-size: 12px; }
-.experiment-gridline line { stroke: #ccd8ce; }
-.experiment-frontier { fill: none; stroke: #267351; stroke-width: 2; }
-.experiment-point { fill: #87633c; stroke: #87633c; }
-.experiment-point.efficient { fill: #267351; stroke: #267351; }
-.experiment-figure figcaption { font-size: 0.85rem; color: #365445; }
+.experiment-figure text { fill: var(--muted-ink); font-size: 12px; }
+.experiment-gridline line { stroke: var(--outline); }
+.experiment-frontier { fill: none; stroke: var(--frontier); stroke-width: 2; }
+.experiment-point { fill: var(--warning); stroke: var(--warning); }
+.experiment-point.efficient { fill: var(--frontier); stroke: var(--frontier); }
+.experiment-figure figcaption { font-size: 0.85rem; color: var(--muted-ink); }
 .experiment-table-wrap { overflow-x: auto; margin-top: 1rem; }
 .experiment-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .experiment-table caption { text-align: left; font-weight: 600; }
-.experiment-table td, .experiment-table th { border-bottom: 1px solid #ccd8ce; padding: 0.5rem; text-align: left; vertical-align: top; }
-.experiment-table small { display: block; color: #365445; font-weight: normal; }
+.experiment-table td, .experiment-table th { border-bottom: 1px solid var(--outline); padding: 0.5rem; text-align: left; vertical-align: top; }
+.experiment-table small { display: block; color: var(--muted-ink); font-weight: normal; }

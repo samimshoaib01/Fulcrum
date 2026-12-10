@@ -11,17 +11,20 @@ from pathlib import Path
 from random import Random
 
 import httpx2
+from sqlalchemy.exc import SQLAlchemyError
 
 from fulcrum.config import Settings
 from fulcrum.model_catalog import ModelCatalog, load_model_catalog
 from fulcrum.prompt_analysis import HeuristicPromptAnalyzer, create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
+from fulcrum.storage.benchmarks import BenchmarkStore
 from fulcrum.storage.database import make_engine
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
 from fulcrum.storage.routing_history import RoutingHistoryStore
 
 from .datasets import load_cases
 from .graders import HumanEvalGrader, gsm8k_grade, mmlu_grade
+from .reports import BenchmarkReport
 from .runner import build_arms, compare, live, replay, summarize
 
 
@@ -39,6 +42,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--human-eval-image", default="python:3.11-slim")
     parser.add_argument("--measurements-db", type=Path, help="Optional SQLite snapshot from separate calibration traffic")
     parser.add_argument("--output", type=Path, help="Write full JSON report to this path instead of stdout")
+    parser.add_argument("--save-run", action="store_true", help="Save the summary to the configured dashboard database")
     return parser
 
 
@@ -151,7 +155,13 @@ def main() -> None:
                 destination.write(output)
         else:
             print(output, end="")
-    except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+        if args.save_run:
+            engine = make_engine(Settings().database_url)
+            try:
+                BenchmarkStore(engine).save(BenchmarkReport.model_validate(report))
+            finally:
+                engine.dispose()
+    except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError, SQLAlchemyError) as error:
         parser.exit(2, f"Benchmark failed: {error}\n")
 
 

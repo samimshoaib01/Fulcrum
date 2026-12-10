@@ -27,14 +27,14 @@ class RoutingRuleStore:
         self._engine = engine
         self._catalog = catalog
 
-    def _validate_models(self, rules: RoutingRules) -> None:
+    def validate_models(self, rules: RoutingRules) -> None:
         for rule in rules.rules:
             action = rule.action
             if not isinstance(action, MaxCost) and action.model_id not in self._catalog.models:
                 raise UnknownRuleModel(f"Rule '{rule.id}' references unknown model '{action.model_id}'.")
 
     def create(self, rules: RoutingRules) -> SavedRuleSet:
-        self._validate_models(rules)
+        self.validate_models(rules)
         rule_set_id = uuid4()
         with self._engine.begin() as connection:
             if not inspect(connection).has_table(_rule_sets.name):
@@ -55,8 +55,16 @@ class RoutingRuleStore:
             return None
         return SavedRuleSet.model_validate({"id": rule_set_id, "rules": document})
 
+    def list(self) -> list[SavedRuleSet]:
+        with self._engine.connect() as connection:
+            if not inspect(connection).has_table(_rule_sets.name):
+                return []
+            return [SavedRuleSet.model_validate(row) for row in connection.execute(
+                select(_rule_sets).order_by(_rule_sets.c.id)
+            ).mappings()]
+
     def replace(self, rule_set_id: UUID, rules: RoutingRules) -> SavedRuleSet | None:
-        self._validate_models(rules)
+        self.validate_models(rules)
         with self._engine.begin() as connection:
             if not inspect(connection).has_table(_rule_sets.name):
                 return None

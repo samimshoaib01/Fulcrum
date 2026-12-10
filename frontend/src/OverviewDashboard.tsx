@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { HealthStatus } from "./health";
+import { ExportButtons } from "./exports";
 import { Status } from "./RoutingTrace";
 import { count, label, stamp, type RequestSummary } from "./routingTypes";
 import { ModelMix, TrafficChart } from "./TrafficChart";
@@ -14,7 +15,7 @@ const ranges: { key: TrafficRange; title: string }[] = [
   { key: "1h", title: "1 hour" }, { key: "24h", title: "24 hours" }, { key: "7d", title: "7 days" },
 ];
 
-function ProviderTopology({ providers }: { providers?: ProviderNode[] }) {
+export function ProviderTopology({ providers }: { providers?: ProviderNode[] }) {
   const [selected, setSelected] = useState("");
   const ordered = [...(providers ?? [])].sort((a, b) => Number(!!b.health) - Number(!!a.health));
   const provider = ordered.find((node) => node.provider === selected) ?? ordered[0];
@@ -123,11 +124,14 @@ export function OverviewDashboard({ onHealth }: { onHealth: (status: HealthStatu
       <div className="overview-grid">
         <section className="trace-panel overview-traffic">
           <div className="trace-panel-header overview-panel-header"><div><h2>Request traffic</h2><p>Volume by outcome</p></div>
-            <label className="request-field overview-range"><span className="overview-visually-hidden">Traffic range</span>
-              <select value={period} onChange={(event) => setPeriod(event.target.value as TrafficRange)}>
-                {ranges.map((option) => <option key={option.key} value={option.key}>{option.title}</option>)}
-              </select>
-            </label>
+            <div className="request-actions">
+              {traffic && <ExportButtons name={`fulcrum-traffic-${period}`} rows={traffic.buckets} data={traffic} />}
+              <label className="request-field overview-range"><span className="overview-visually-hidden">Traffic range</span>
+                <select value={period} onChange={(event) => setPeriod(event.target.value as TrafficRange)}>
+                  {ranges.map((option) => <option key={option.key} value={option.key}>{option.title}</option>)}
+                </select>
+              </label>
+            </div>
           </div>
           {trafficError && <p className="request-error" role="status">Traffic history is unavailable.</p>}
           {traffic ? <TrafficChart traffic={traffic} /> : !trafficError && <p className="overview-empty">Loading traffic…</p>}

@@ -33,7 +33,7 @@ class OverviewUpdates:
         event.set()
 
 
-def _nodes(catalog: ModelCatalog, executor: ModelExecutor) -> list[ProviderNode]:
+def provider_nodes(catalog: ModelCatalog, executor: ModelExecutor) -> list[ProviderNode]:
     health = {row.provider: row for row in executor.provider_health()}
     providers = []
     for provider in Provider:
@@ -53,7 +53,7 @@ def _snapshot(history: RoutingHistoryStore, catalog: ModelCatalog, executor: Mod
         requests = history.list_requests(limit=12).items
     except SQLAlchemyError:
         requests = None
-    return OverviewSnapshot(database_available=requests is not None, recent_requests=requests, providers=_nodes(catalog, executor))
+    return OverviewSnapshot(database_available=requests is not None, recent_requests=requests, providers=provider_nodes(catalog, executor))
 
 
 def _sse(event: str, payload: str) -> str:

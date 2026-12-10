@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { request } from "./api";
+import { ExportButtons } from "./exports";
 import { RoutingTrace, Status } from "./RoutingTrace";
 import { label, levels, stamp, statuses, tasks, type History, type HistoryPage, type Plan, type Rating } from "./routingTypes";
 
@@ -38,7 +39,14 @@ function RequestDetail({ id }: { id: string }) {
         <div><a href="#requests" className="request-back">← All requests</a><h1>Request details</h1>
           <p className="request-id">{id}{item && <> · {stamp(item.created_at)}</>}</p>
         </div>
-        <button className="request-button secondary" type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
+        <div className="request-actions">
+          {item && <ExportButtons name={`fulcrum-request-${id}`} data={item} rows={item.attempts.map((attempt) => ({
+            model_id: attempt.model_id, provider: attempt.provider, status: attempt.status, elapsed_ms: attempt.elapsed_ms,
+            estimated_cost_usd: attempt.estimated_cost_usd, attempt_number: attempt.attempt_number,
+            error: attempt.error?.message, input_tokens: attempt.usage?.input_tokens, output_tokens: attempt.usage?.output_tokens,
+          }))} />}
+          <button className="request-button secondary" type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
+        </div>
       </header>
       {error && <p className="request-error" role="alert">{error}</p>}
       {item ? <>
@@ -102,6 +110,9 @@ export function RequestsPage({ id }: { id?: string }) {
 
   if (id) return <RequestDetail key={id} id={id} />;
   const filtered = Object.values(filters).some((value) => value.trim());
+  const exportQuery = new URLSearchParams(Object.fromEntries(
+    Object.entries(filters).filter(([, value]) => value.trim()).map(([key, value]) => [key, value.trim()]),
+  ));
   return (
     <>
       <header className="page-heading">
@@ -110,7 +121,12 @@ export function RequestsPage({ id }: { id?: string }) {
       </header>
       <section className="trace-panel request-list" aria-label="Request history">
         <div className="trace-panel-header"><h2>Request history</h2>
-          <button className="request-button secondary" type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
+          <div className="request-actions">
+            {(["csv", "json"] as const).map((format) => <a className="request-button secondary" key={format}
+              aria-label={`Export filtered requests as ${format.toUpperCase()}`}
+              href={`/routing/requests/export?format=${format}&${exportQuery}`} download>{format.toUpperCase()}</a>)}
+            <button className="request-button secondary" type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
+          </div>
         </div>
         <div className="request-filters">
           <Filter title="Task" value={filters.task} options={tasks} change={(value) => changeFilter("task", value)} />

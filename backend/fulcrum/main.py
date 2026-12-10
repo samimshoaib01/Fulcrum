@@ -7,9 +7,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from fulcrum.billing.api import api as billing_api
 from fulcrum.config import Settings
+from fulcrum.evaluation.api import api as benchmarks_api
 from fulcrum.execution import ModelExecutor, ProviderCircuitBreaker, RetryPolicy
 from fulcrum.experiments.api import api as experiments_api
 from fulcrum.model_catalog import Provider, load_model_catalog
+from fulcrum.model_catalog.api import api as models_api
 from fulcrum.overview.api import OverviewUpdates, api as overview_api
 from fulcrum.prompt_analysis import create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
@@ -17,6 +19,7 @@ from fulcrum.routing import ModelRouter
 from fulcrum.routing.api import api as routing_api
 from fulcrum.routing.learning import ThompsonExploration
 from fulcrum.storage.billing import BillingStore
+from fulcrum.storage.benchmarks import BenchmarkStore
 from fulcrum.storage.database import check_connection, make_engine
 from fulcrum.storage.experiments import ExperimentStore
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
@@ -42,16 +45,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.routing_rule_store = RoutingRuleStore(engine, catalog)
             app.state.routing_history_store = RoutingHistoryStore(engine)
             app.state.billing_store = BillingStore(engine, catalog)
+            app.state.benchmark_store = BenchmarkStore(engine)
             app.state.routing_exploration = ThompsonExploration(active_settings.routing_exploration_rate)
             with create_prompt_analyzer(active_settings) as analyzer:
                 async with httpx2.AsyncClient() as provider_client:
                     adapters = make_providers(active_settings, provider_client)
+                    app.state.provider_capabilities = {name: adapter.capabilities for name, adapter in adapters.items()}
                     app.state.experiment_store = ExperimentStore(
                         engine, frozenset(key for key, model in catalog.enabled_models().items() if model.provider in adapters),
                     )
                     app.state.generation_router = ModelRouter(
                         catalog, adapters.keys(),
-                        provider_capabilities={name: adapter.capabilities for name, adapter in adapters.items()},
+                        provider_capabilities=app.state.provider_capabilities,
                     )
                     app.state.model_executor = ModelExecutor(
                         catalog, adapters,
@@ -78,6 +83,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(billing_api)
     app.include_router(experiments_api)
     app.include_router(overview_api)
+    app.include_router(models_api)
+    app.include_router(benchmarks_api)
 
     @app.get(
         "/health",

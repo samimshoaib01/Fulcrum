@@ -10,6 +10,8 @@ export default defineConfig({
       "/experiments": "http://127.0.0.1:8000",
       "/routing": "http://127.0.0.1:8000",
       "/overview": "http://127.0.0.1:8000",
+      "/models": "http://127.0.0.1:8000",
+      "/benchmarks": "http://127.0.0.1:8000",
     },
   },
 });
