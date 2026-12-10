@@ -1,4 +1,5 @@
 import { useEffect, useState, type ChangeEvent } from "react";
+import { parseBenchmarkUpload } from "./benchmarkImport";
 import { useWorkspaceApi } from "./workspaceApi";
 import { ExportButtons } from "./exports";
 import { count, money, pct, stamp } from "./routingTypes";
@@ -18,6 +19,7 @@ type Report = {
   models: Record<string, { provider_model: string; provider: string }>; summaries: Arm[];
 };
 type SavedBenchmark = BenchmarkRun & { report: Report };
+type Comparison = Extract<ReturnType<typeof parseBenchmarkUpload>, { type: "comparison" }>;
 const benchmarkNames: Record<string, string> = { gsm8k: "GSM8K", humaneval: "HumanEval", mmlu: "MMLU", routerbench: "RouterBench" };
 const signed = new Intl.NumberFormat(undefined, { signDisplay: "exceptZero", maximumFractionDigits: 1 });
 const armName = (id: string) => id.startsWith("fixed:") ? `Fixed · ${id.slice(6)}` :
@@ -37,6 +39,8 @@ export function BenchmarksPage() {
   const [run, setRun] = useState<SavedBenchmark | null>(null);
   const [group, setGroup] = useState("");
   const [baseline, setBaseline] = useState("");
+  const [comparison, setComparison] = useState<Comparison | null>(null);
+  const [comparisonKey, setComparisonKey] = useState("");
   const [importing, setImporting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -73,23 +77,43 @@ export function BenchmarksPage() {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    setComparison(null);
     setImporting(true);
     setError("");
     try {
-      const data = JSON.parse(await file.text());
-      if (!data || !Array.isArray(data.summaries)) throw new Error("Choose a Fulcrum benchmark report with an arm summary.");
-      const { benchmark, execution, case_count, seed, case_fingerprint_sha256, normalization,
-        calibration_database_used, max_output_tokens, models, summaries } = data;
-      const saved = await request<SavedBenchmark>("/benchmarks", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ benchmark, execution, case_count, seed, case_fingerprint_sha256, normalization,
-          calibration_database_used, max_output_tokens, models, summaries }),
-      });
-      setRuns((current) => [saved, ...current]);
-      setSelected(saved.id);
+      const data = parseBenchmarkUpload(JSON.parse(await file.text()));
+      if (data.type === "comparison") {
+        setComparison(data);
+        setComparisonKey(data.comparisons[0].key);
+      } else {
+        await saveReport(data.report);
+      }
     } catch (problem) {
       setError(problem instanceof SyntaxError ? "The file does not contain valid JSON." :
         problem instanceof Error ? problem.message : "Could not import the benchmark report.");
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function saveReport(report: object) {
+    const saved = await request<SavedBenchmark>("/benchmarks", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(report),
+    });
+    setRuns((current) => [saved, ...current]);
+    setSelected(saved.id);
+    setComparison(null);
+  }
+
+  async function importComparison() {
+    const report = comparison?.comparisons.find((run) => run.key === comparisonKey)?.report;
+    if (!report) return;
+    setImporting(true);
+    setError("");
+    try {
+      await saveReport(report);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "Could not import the benchmark report.");
     } finally {
       setImporting(false);
     }
@@ -114,7 +138,7 @@ export function BenchmarksPage() {
       <p>Compare routing modes with fixed models on the same benchmark cases.</p></div></header>
     {error && <p className="request-error" role="alert">{error}</p>}
     <section className="trace-panel">
-      <div className="trace-panel-header"><div><h2>Benchmark runs</h2><p>Import a JSON report from the Fulcrum evaluation CLI.</p></div></div>
+      <div className="trace-panel-header"><div><h2>Benchmark runs</h2><p>Import a Fulcrum evaluation report or a RouterBench normalization comparison.</p></div></div>
       <div className="request-filters">
         <label className="request-field">Benchmark report<input type="file" accept=".json,application/json" disabled={importing || !canManage}
           onChange={(event) => void importReport(event)} /></label>
@@ -123,6 +147,15 @@ export function BenchmarksPage() {
           {runs.map((item) => <option key={item.id} value={item.id}>{benchmarkNames[item.benchmark]} · {item.execution} · {stamp(item.created_at)}</option>)}
         </select></label>}
       </div>
+      {comparison && <div className="request-filters">
+        <label className="request-field">RouterBench comparison run
+          <select value={comparisonKey} onChange={(event) => setComparisonKey(event.target.value)} disabled={importing}>
+            {comparison.comparisons.map((run) => <option key={run.key} value={run.key}>{run.label}</option>)}
+          </select>
+        </label>
+        <button className="request-button secondary" type="button" disabled={importing || !canManage}
+          onClick={() => void importComparison()}>Import selected run</button>
+      </div>}
       {importing && <p role="status">Importing benchmark report…</p>}
       {!run && !importing && <p className="manage-empty">{loading ? "Loading benchmark history…" :
         runs.length ? "Select a benchmark run to see its results." : "No benchmark runs yet."}</p>}
