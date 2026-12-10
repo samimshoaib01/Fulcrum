@@ -81,6 +81,11 @@ def test_postgres_application_generation_and_restart():
         engine = create_engine(scoped_url)
         try:
             migrate(engine)
+            # Exercise upgrading the previous PostgreSQL schema before provisioning a user.
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE fulcrum_users ALTER COLUMN password_hash TYPE VARCHAR(160)"))
+                connection.execute(text("DELETE FROM fulcrum_schema_revisions WHERE version = 3"))
+            migrate(engine)
             store = AccessStore(engine)
             user = store.create_user("postgres-test", "local-test-password-only")
             workspace = store.create_workspace("Postgres test", user)

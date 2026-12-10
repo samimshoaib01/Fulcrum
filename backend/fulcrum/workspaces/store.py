@@ -7,7 +7,7 @@ from threading import BoundedSemaphore
 from uuid import uuid4
 
 from pydantic import BaseModel
-from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Index, MetaData, String, Table, insert, select
+from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Index, MetaData, String, Table, Text, insert, select
 from sqlalchemy.engine import Engine
 
 
@@ -35,7 +35,7 @@ users = Table(
     "fulcrum_users", metadata,
     Column("id", String(36), primary_key=True),
     Column("username", String(64), nullable=False, unique=True),
-    Column("password_hash", String(160), nullable=False),
+    Column("password_hash", Text, nullable=False),
 )
 workspaces = Table(
     "fulcrum_workspaces", metadata,

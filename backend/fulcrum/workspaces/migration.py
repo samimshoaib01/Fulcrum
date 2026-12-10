@@ -79,3 +79,8 @@ def migrate(engine: Engine) -> None:
             if connection.dialect.name == "postgresql":
                 _enable_workspace_policy(connection, keys)
             connection.execute(insert(_revisions).values(version=2))
+        if 3 not in applied:
+            # PostgreSQL enforced the old varchar limit. SQLite already stores the full hash.
+            if connection.dialect.name == "postgresql":
+                connection.execute(text("ALTER TABLE fulcrum_users ALTER COLUMN password_hash TYPE TEXT"))
+            connection.execute(insert(_revisions).values(version=3))
