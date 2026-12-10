@@ -3,7 +3,8 @@ from decimal import Decimal
 
 import pytest
 
-from fulcrum.model_catalog import MeasuredValue, ModelCatalog, ModelMeasurements, Provider
+from fulcrum.config import Settings
+from fulcrum.model_catalog import MeasuredValue, ModelCatalog, ModelMeasurements, Provider, load_model_catalog
 from fulcrum.prompt_analysis import Capability, ComplexityLevel, HeuristicPromptAnalyzer
 from fulcrum.routing import ModelRouter, Preference, RoutingOptions
 from fulcrum.routing.rules import RoutingRules
@@ -471,3 +472,31 @@ def test_rules_cannot_create_a_risky_choice_when_the_unadjusted_winner_is_stable
         assert _by_id(decision)["mock:a"].reasons[0].code == "quality_below_minimum"
     assert preferred.reasons[0].rule_ids == ("boost",)
     assert forced.reasons[0].rule_ids == ("force",)
+
+
+def test_free_tier_system_design_uses_task_evidence_alongside_speed():
+    providers = [Provider.GEMINI, Provider.GROQ, Provider.OPENROUTER]
+    catalog = load_model_catalog(settings=Settings(
+        _env_file=None, model_catalog_path=None,
+        gemini_free_tier=True, groq_free_tier=True, openrouter_free_tier=True,
+    ))
+    router = ModelRouter(catalog, providers)
+    analyzer = HeuristicPromptAnalyzer()
+    design = analyzer.analyze("Design a multi-region payment ledger with atomic transfers and failover.")
+    factual = analyzer.analyze("What is the capital of Japan?")
+
+    design_result = router.route(design, 100, RoutingOptions(preference=Preference.QUALITY))
+    speed_result = router.route(design, 100, RoutingOptions(preference=Preference.SPEED))
+    factual_result = router.route(factual, 100, RoutingOptions(preference=Preference.QUALITY))
+    assert design_result.ranking_level == _HARD
+
+    design_scores = [candidate.scores[_HARD] for candidate in design_result.candidates if candidate.scores]
+    evidence = [score.expected_quality for score in design_scores if score.expected_quality.evaluation]
+    assert len(design_scores) == 13
+    assert len({estimate.value for estimate in evidence}) > 1
+    assert max(evidence, key=lambda estimate: estimate.value).sample_count == 3
+    assert all(score.quality == design_result.policy.unknown_quality_score
+               for score in design_scores if score.expected_quality.source == "unknown")
+    assert design_result.selected_model_id != speed_result.selected_model_id
+    assert all(not score.expected_quality.evaluation
+               for candidate in factual_result.candidates for score in candidate.scores.values())

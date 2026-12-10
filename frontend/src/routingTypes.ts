@@ -6,7 +6,7 @@ export const statuses = ["completed", "failed", "pending", "no_eligible_models",
 
 export type Rating = "positive" | "negative" | null;
 type Reason = { code: string; message: string; rule_ids?: string[] };
-type Evidence = { value: number | null; source: string; sample_count: number };
+export type Evidence = { value: number | null; source: string; sample_count: number; evaluation?: string | null };
 export type Score = {
   total: number; affordability: number; speed: number; quality: number;
   expected_quality: Evidence; p95_latency_ms: Evidence; preference_boost?: number;
@@ -69,3 +69,9 @@ export const money = (value: string | number | null | undefined) => value == nul
 export const pct = (value: number) => percentage.format(value);
 export const count = (value: number) => integer.format(value);
 export const stamp = (value: string) => new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+export function evidenceLabel(evidence: Evidence) {
+  const source = evidence.evaluation ? "Evaluation estimate" : label(evidence.source);
+  return [source, evidence.evaluation, evidence.sample_count ? `${evidence.sample_count} samples` : null]
+    .filter(Boolean).join(" · ");
+}

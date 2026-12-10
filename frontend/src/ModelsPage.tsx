@@ -3,9 +3,8 @@ import { useWorkspaceApi } from "./workspaceApi";
 import { ExportButtons } from "./exports";
 import { ProviderTopology } from "./OverviewDashboard";
 import { providerState, type ProviderNode } from "./overviewTypes";
-import { count, label, levels, money, pct, tasks } from "./routingTypes";
+import { count, evidenceLabel, label, levels, money, pct, tasks, type Evidence } from "./routingTypes";
 
-type Evidence = { value: number | null; source: string; sample_count: number };
 export type CatalogModel = {
   id: string; provider: string; provider_model: string; enabled: boolean; available: boolean;
   capabilities: string[]; effective_capabilities: string[]; context_window_tokens: number; max_output_tokens: number;
@@ -16,7 +15,6 @@ export type CatalogModel = {
 export type Catalog = { models: CatalogModel[]; providers: ProviderNode[]; measurements_available: boolean; provider_health_available?: boolean };
 
 const capabilities = ["vision", "audio_input", "file_input", "web_search", "tool_calling", "structured_output"];
-const evidence = (reading: Evidence) => label(reading.source) + (reading.sample_count ? ` · ${reading.sample_count} samples` : "");
 
 export function ModelsPage() {
   const { request } = useWorkspaceApi();
@@ -54,6 +52,7 @@ export function ModelsPage() {
       latency_p95_ms: model.performance.p95_latency_ms.value, latency_source: model.performance.p95_latency_ms.source,
       latency_samples: model.performance.p95_latency_ms.sample_count, quality: model.performance.quality.value,
       quality_source: model.performance.quality.source, quality_samples: model.performance.quality.sample_count,
+      quality_evaluation: model.performance.quality.evaluation,
       learned_quality: model.learned_quality, positive_feedback: model.feedback.positive, negative_feedback: model.feedback.negative,
       catalog_capabilities: model.capabilities.join(", "), effective_capabilities: model.effective_capabilities.join(", "),
     };
@@ -93,9 +92,9 @@ export function ModelsPage() {
               <td>{money(model.input_usd_per_million_tokens)} / {money(model.output_usd_per_million_tokens)}</td>
               <td>{count(model.context_window_tokens)} / {count(model.max_output_tokens)}</td>
               <td>{model.performance.p95_latency_ms.value == null ? "—" : `${count(model.performance.p95_latency_ms.value)} ms`}
-                <small>{evidence(model.performance.p95_latency_ms)}</small></td>
+                <small>{evidenceLabel(model.performance.p95_latency_ms)}</small></td>
               <td>{model.performance.quality.value == null ? "—" : pct(model.performance.quality.value)}
-                <small>{evidence(model.performance.quality)}</small>
+                <small>{evidenceLabel(model.performance.quality)}</small>
                 {model.learned_quality != null && <small>Learned {pct(model.learned_quality)} · {model.feedback.positive + model.feedback.negative} ratings</small>}</td>
             </tr>)}</tbody>
           </table></div>

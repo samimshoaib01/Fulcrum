@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { count, label, money, pct, stamp, type Attempt, type Candidate, type Execution, type Plan, type Score } from "./routingTypes";
+import { count, evidenceLabel, label, money, pct, stamp, type Attempt, type Candidate, type Execution, type Plan, type Score } from "./routingTypes";
 
 export function Status({ value }: { value: string }) {
   return <span className={`request-status status-${value}`}>{label(value)}</span>;
@@ -12,6 +12,12 @@ function ScoreBar({ name, value }: { name: string; value: number }) {
 function CandidateRow({ candidate, score, served, weights }: {
   candidate: Candidate; score?: Score; served?: string | null; weights: Plan["decision"]["weights"];
 }) {
+  const feedback = score?.quality_belief?.feedback;
+  const hasFeedback = feedback && feedback.positive + feedback.negative > 0;
+  const qualityLabel = score?.expected_quality.source === "unknown"
+    ? (hasFeedback ? "Learned quality" : "Quality prior")
+    : "Quality";
+
   return (
     <article className={`candidate-row ${candidate.status === "selected" ? "candidate-selected" : ""}`}>
       <header>
@@ -26,7 +32,7 @@ function CandidateRow({ candidate, score, served, weights }: {
           <div className="candidate-bars">
             <ScoreBar name="Affordability" value={score.affordability} />
             <ScoreBar name="Speed" value={score.speed} />
-            <ScoreBar name="Quality" value={score.quality} />
+            <ScoreBar name={qualityLabel} value={score.quality} />
           </div>
           <dl className="candidate-metrics">
             <div><dt>Weighted score</dt><dd>{score.total.toFixed(3)}</dd></div>
@@ -42,9 +48,8 @@ function CandidateRow({ candidate, score, served, weights }: {
               {score.preference_boost ? ` · Rule boost ${score.preference_boost.toFixed(3)}` : ""}
             </dd></div>
             <div><dt>Latency source</dt><dd>{label(score.p95_latency_ms.source)}{score.p95_latency_ms.sample_count > 0 && ` · ${score.p95_latency_ms.sample_count} samples`}</dd></div>
-            <div><dt>Quality source</dt><dd>{label(score.expected_quality.source)}{score.expected_quality.sample_count > 0 && ` · ${score.expected_quality.sample_count} samples`}
-              {score.quality_belief && (score.quality_belief.feedback.positive + score.quality_belief.feedback.negative) > 0
-                && ` · ${score.quality_belief.feedback.positive} positive, ${score.quality_belief.feedback.negative} negative ratings`}</dd></div>
+            <div><dt>Quality source</dt><dd>{evidenceLabel(score.expected_quality)}
+              {hasFeedback && ` · ${feedback.positive} positive, ${feedback.negative} negative ratings`}</dd></div>
             <div><dt>Output estimate</dt><dd>{candidate.expected_output_tokens == null ? "—" : `${count(candidate.expected_output_tokens)} tokens · ${candidate.output_tokens_source ?? "estimate"}`}</dd></div>
             <div><dt>Reserved cost</dt><dd>{money(candidate.reserved_cost_usd)}</dd></div>
           </dl>

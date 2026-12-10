@@ -18,8 +18,8 @@ _TASK_RULES = {
         (1, r"\b(?:python|typescript|javascript|sql|code|traceback|compile)\b"),
     ),
     TaskType.SYSTEM_DESIGN: (
-        (4, r"\b(?:system design|design (?:a|an|the|our)\b[^.?!\n]{0,60}"
-            r"\b(?:system|service|architecture|platform|pipeline|rate limiter|url shortener)|"
+        (4, r"\b(?:system design|design (?:a |an |the |our )?\b[^.?!\n]{0,60}"
+            r"\b(?:system|service|architecture|platform|pipeline|ledger|read-after-write|rate limiter|url shortener)|"
             r"propose an architecture)\b"),
         (1, r"\b(?:sharding|replication|distributed systems?|load balancing|failover)\b"),
     ),
@@ -74,6 +74,11 @@ _COMPLEXITY_RULES = (
      r"\b(?:and|then)\s+(?:explain|compare|justify|recommend|summari[sz]e|"
      r"translate|show|test|document)\b"),
 )
+
+_DISTRIBUTED_DESIGN_SIGNALS = {
+    "Architecture or advanced reasoning": r"\b(?:multi-region|cross-region|quorum)\b",
+    "Trade-offs or operational constraints": r"\b(?:failover|partitions?|outages?|backpressure)\b",
+}
 
 _CAPABILITY_RULES = {
     Capability.VISION: (
@@ -211,6 +216,8 @@ class HeuristicPromptAnalyzer:
 
         complexity_bonus = 0.0
         for weight, reason, pattern in _COMPLEXITY_RULES:
+            if primary == TaskType.SYSTEM_DESIGN and reason in _DISTRIBUTED_DESIGN_SIGNALS:
+                pattern += "|" + _DISTRIBUTED_DESIGN_SIGNALS[reason]
             if re.search(pattern, text):
                 complexity_bonus += weight
                 reasons.append(reason + ".")

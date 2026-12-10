@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from fulcrum.model_catalog import CatalogError, Provider, load_model_catalog
+from fulcrum.model_catalog import CatalogError, MeasuredValue, ModelMeasurements, Provider, load_model_catalog
 from fulcrum.prompt_analysis import Capability, ComplexityLevel, TaskType
 
 
@@ -108,3 +108,29 @@ def test_rejects_duplicate_toml_entries(tmp_path):
 def test_missing_custom_catalog_fails_clearly(tmp_path):
     with pytest.raises(CatalogError, match="missing.toml"):
         load_model_catalog(tmp_path / "missing.toml")
+
+
+def test_evaluation_estimate_remains_distinct_from_workspace_measurements(tmp_path):
+    path = tmp_path / "catalog.toml"
+    path.write_text(_CUSTOM_CATALOG.replace(
+        "hard = 0.0", 'hard = { value = 0.5, evaluation = "sample-v1", sample_count = 3 }',
+    ), encoding="utf-8")
+    catalog = load_model_catalog(path)
+    model_id, task, level = "mock:example", TaskType.CODING, ComplexityLevel.HARD
+
+    assert catalog.get(model_id).estimated_quality(task, level) == 0.5
+    estimate = catalog.performance_for(model_id, task, level).quality
+    assert (estimate.value, estimate.source, estimate.sample_count, estimate.evaluation) == (
+        0.5, "estimate", 3, "sample-v1",
+    )
+    for count in (4, 5):
+        observations = ModelMeasurements(quality=MeasuredValue(0.9, count))
+        result = catalog.performance_for(model_id, task, level, measurements=observations).quality
+        if count == 4:
+            assert result == estimate
+        else:
+            assert (result.value, result.source, result.sample_count, result.evaluation) == (
+                0.9, "measured", 5, None,
+            )
+    medium = catalog.performance_for(model_id, task, ComplexityLevel.MEDIUM).quality
+    assert (medium.value, medium.sample_count, medium.evaluation) == (0.68, 0, None)

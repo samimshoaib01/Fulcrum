@@ -6,7 +6,9 @@ from pathlib import Path
 import tomllib
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, StringConstraints, model_serializer, model_validator,
+)
 
 from fulcrum.config import Settings
 from fulcrum.prompt_analysis import Capability, ComplexityLevel, TaskType
@@ -30,15 +32,23 @@ Price = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 ModelName = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\S+$")]
 
 
+class EvaluatedQualityEstimate(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    value: Score
+    evaluation: ModelName
+    sample_count: PositiveInt
+
+
 class TaskQuality(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    default: Score | None = None
-    easy: Score | None = None
-    medium: Score | None = None
-    hard: Score | None = None
+    default: Score | EvaluatedQualityEstimate | None = None
+    easy: Score | EvaluatedQualityEstimate | None = None
+    medium: Score | EvaluatedQualityEstimate | None = None
+    hard: Score | EvaluatedQualityEstimate | None = None
 
-    def for_level(self, complexity: ComplexityLevel) -> float | None:
+    def for_level(self, complexity: ComplexityLevel) -> float | EvaluatedQualityEstimate | None:
         override = getattr(self, complexity.value)
         return self.default if override is None else override
 
@@ -69,9 +79,15 @@ class ModelSpec(BaseModel):
             raise ValueError("OpenRouter entries must use a :free model ID and zero text token rates")
         return self
 
-    def estimated_quality(self, task: TaskType, complexity: ComplexityLevel) -> float | None:
+    def quality_estimate(
+        self, task: TaskType, complexity: ComplexityLevel,
+    ) -> float | EvaluatedQualityEstimate | None:
         scores = self.quality.get(task)
         return scores.for_level(complexity) if scores is not None else None
+
+    def estimated_quality(self, task: TaskType, complexity: ComplexityLevel) -> float | None:
+        estimate = self.quality_estimate(task, complexity)
+        return estimate.value if isinstance(estimate, EvaluatedQualityEstimate) else estimate
 
     def fits(self, input_tokens: int, output_tokens: int) -> bool:
         if input_tokens < 0 or output_tokens <= 0:
@@ -109,6 +125,14 @@ class PerformanceValue:
     value: float | None
     source: Literal["estimate", "measured", "unknown"]
     sample_count: int = 0
+    evaluation: str | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler):
+        result = handler(self)
+        if self.evaluation is None:
+            result.pop("evaluation", None)
+        return result
 
 
 @dataclass(frozen=True)
@@ -122,12 +146,14 @@ MIN_OUTPUT_TOKEN_SAMPLES = 20
 
 
 def _performance_value(
-    estimate: float | None,
+    estimate: float | EvaluatedQualityEstimate | None,
     measured: MeasuredValue | None,
     minimum_samples: int,
 ) -> PerformanceValue:
     if measured is not None and measured.sample_count >= minimum_samples:
         return PerformanceValue(measured.value, "measured", measured.sample_count)
+    if isinstance(estimate, EvaluatedQualityEstimate):
+        return PerformanceValue(estimate.value, "estimate", estimate.sample_count, estimate.evaluation)
     return PerformanceValue(estimate, "estimate" if estimate is not None else "unknown")
 
 
@@ -169,7 +195,7 @@ class ModelCatalog(BaseModel):
                 model.estimated_p95_latency_ms, observed.p95_latency_ms, min_latency_samples
             ),
             quality=_performance_value(
-                model.estimated_quality(task, complexity), observed.quality, min_quality_samples
+                model.quality_estimate(task, complexity), observed.quality, min_quality_samples
             ),
         )
 

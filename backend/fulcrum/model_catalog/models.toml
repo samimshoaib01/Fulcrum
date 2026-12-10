@@ -1,3 +1,5 @@
+# System-design evaluation estimates use live answers on three calibration cases.
+# See backend/benchmarks/system-design-v1.md for grading, holdout and coverage.
 # Starter catalog. All quality and end-to-end p95 latency values are estimates.
 # Hosted prices are reference text-token rates in USD per million tokens.
 # Sources checked 2026-12-09. Real provider entries can be enabled per deployment.
@@ -146,6 +148,7 @@ input_usd_per_million_tokens = "0.17"
 output_usd_per_million_tokens = "0.36"
 estimated_p95_latency_ms = 850
 quality.coding = { default = 0.71, hard = 0.60 }
+quality.system_design = { default = { value = 0.4666666667, evaluation = "system-design-v1", sample_count = 3 } }
 quality.factual = { default = 0.80 }
 quality.math = { default = 0.75, hard = 0.64 }
 quality.summarization = { default = 0.76 }
@@ -162,6 +165,7 @@ input_usd_per_million_tokens = "0.33"
 output_usd_per_million_tokens = "0.71"
 estimated_p95_latency_ms = 1500
 quality.coding = { default = 0.86, hard = 0.80 }
+quality.system_design = { default = { value = 0.6, evaluation = "system-design-v1", sample_count = 3 } }
 quality.factual = { default = 0.86 }
 quality.math = { default = 0.86, hard = 0.80 }
 quality.summarization = { default = 0.84 }
@@ -179,6 +183,7 @@ input_usd_per_million_tokens = "0.80"
 output_usd_per_million_tokens = "4.00"
 estimated_p95_latency_ms = 1700
 quality.coding = { default = 0.85, hard = 0.78 }
+quality.system_design = { default = { value = 0.2, evaluation = "system-design-v1", sample_count = 3 } }
 quality.factual = { default = 0.84 }
 quality.math = { default = 0.84, hard = 0.77 }
 quality.summarization = { default = 0.83 }

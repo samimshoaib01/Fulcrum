@@ -30,6 +30,17 @@ def analyzer() -> PromptAnalyzer:
             TaskType.SYSTEM_DESIGN,
             ComplexityLevel.HARD,
         ),
+        (
+            "Design a distributed payment ledger with atomic transfers and regional failover.",
+            TaskType.SYSTEM_DESIGN,
+            ComplexityLevel.HARD,
+        ),
+        (
+            "Design multi-region read-after-write for document edits when a replica loses quorum.",
+            TaskType.SYSTEM_DESIGN,
+            ComplexityLevel.HARD,
+        ),
+        ("What is a distributed payment ledger?", TaskType.FACTUAL, ComplexityLevel.MEDIUM),
         ("How would you design a URL shortener?", TaskType.SYSTEM_DESIGN, ComplexityLevel.MEDIUM),
         ("Summarize this article in three sentences.", TaskType.SUMMARIZATION, ComplexityLevel.EASY),
         ("Translate this paragraph into Hindi.", TaskType.TRANSLATION, ComplexityLevel.EASY),

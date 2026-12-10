@@ -324,7 +324,7 @@ print(model.estimate_token_cost(input_tokens=1000, output_tokens=500))
 print(catalog.performance_for("mock:fast", TaskType.CODING, ComplexityLevel.HARD))
 ```
 
-Quality uses a score for the exact task and complexity when configured, then the default for that task. A missing task score returns an unknown value. Zero is a valid score.
+Quality uses a score for the exact task and complexity when configured, then the default for that task. A missing task score returns an unknown value. Zero is a valid score. Catalog estimates can carry an evaluation ID and sample count. The bundled system-design estimates use a small live calibration suite with a separate holdout. See the [system design evaluation](backend/benchmarks/system-design-v1.md).
 
 Record benchmark or telemetry summaries with `MeasuredPerformanceStore.record()`. Create the store with the configured SQLAlchemy engine and catalog, and call `initialize()` once during setup to create the measurements table. Each reading includes a value and sample count and is scoped to the registry ID, provider model, task, and complexity. The catalog file keeps its original estimates. Pass `store.latest(model_id, task, complexity)` to `catalog.performance_for(..., measurements=...)` to resolve the effective values. By default, the latest latency summary needs 20 samples and the latest quality summary needs five. Callers can override both minimums, and each result reports its source and measured sample count.
 
