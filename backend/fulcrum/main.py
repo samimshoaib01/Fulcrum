@@ -23,7 +23,7 @@ from fulcrum.prompt_analysis import create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
 from fulcrum.rate_limits import RateLimits, RedisRateLimiter
 from fulcrum.routing import ModelRouter
-from fulcrum.routing.api import api as routing_api, generation_api
+from fulcrum.routing.api import api as routing_api, diagnostics_api, generation_api
 from fulcrum.routing.learning import ThompsonExploration
 from fulcrum.storage.billing import BillingStore
 from fulcrum.storage.benchmarks import BenchmarkStore
@@ -132,6 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for api in (routing_api, billing_api, experiments_api, overview_api, benchmarks_api):
         operations.include_router(api, dependencies=[Depends(require_session)])
     operations.include_router(generation_api)
+    operations.include_router(diagnostics_api)
     operations.include_router(models_api)
     operations.include_router(openai_api)
     workspace_api.include_router(operations)

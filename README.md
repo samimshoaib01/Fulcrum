@@ -103,6 +103,24 @@ with client.chat.completions.create(
 
 The compatibility API covers text Chat Completions and model discovery. It accepts multiple text turns, ordinary and streamed completions, output limits, and sampling controls where the selected provider supports them. Tools, multimodal inputs, structured output, and other OpenAI endpoints are outside this interface. During streaming, Fulcrum can fall back before sending the first output delta. After output starts, a provider failure ends the stream with an error instead of switching models mid-answer. Usage is included when the provider reports it.
 
+## SDKs and CLI
+
+Both SDKs support native generation with its routing trace, read-only routing previews, model discovery, diagnostics, and streamed chat. Copy the workspace base URL from **API keys** and use a key with `generate` scope for generation and previews. Add `models:read` for model discovery and provider diagnostics. SDKs accept the displayed URL with or without its final `/v1`.
+
+```bash
+python -m pip install ./sdk/python
+export FULCRUM_BASE_URL="http://127.0.0.1:8000/workspaces/WORKSPACE_ID/v1"
+# Set FULCRUM_API_KEY in your environment before running these commands.
+fulcrum generate "What is the capital of France?"
+fulcrum preview "Design a distributed cache" --preference quality --json
+fulcrum generate "Tell me a joke" --stream
+fulcrum diagnostics
+```
+
+Use `--json` for machine-readable output. Streaming with `--json` prints one chunk per line. A prompt of `-` reads standard input. The diagnostics command checks service and database connectivity, workspace access, model discovery, and provider circuit status.
+
+For the TypeScript package, run `npm ci` and `npm pack` from `sdk/typescript/`, then install the generated tarball in your Node.js project. The package READMEs include examples for [Python](sdk/python/README.md) and [TypeScript](sdk/typescript/README.md).
+
 ## Redis rate limits
 
 Set `FULCRUM_REDIS_URL=redis://127.0.0.1:6379/0` to enable rate limits. Point all backend workers at the same Redis database and use the same `FULCRUM_RATE_LIMIT_NAMESPACE`. Use a distinct namespace for each deployment sharing a Redis database. With the URL unset, local development runs with rate limiting disabled.
@@ -118,7 +136,7 @@ Redis enforces both scopes atomically using fixed one-minute windows. Fulcrum co
 
 ## Run checks
 
-From `backend/` with the virtual environment active, run `python -m pytest`. Set `FULCRUM_TEST_REDIS_URL` to include the Redis integration tests. To include the row-level security test, install the PostgreSQL extra and set `FULCRUM_TEST_POSTGRES_URL` to a test database. Its role needs permission to create a test schema and must be subject to row-level security. From `frontend/` after installing dependencies, run `npm test` and `npm run build`.
+From `backend/` with the virtual environment active, run `python -m pytest`. Set `FULCRUM_TEST_REDIS_URL` to include the Redis integration tests. To include the row-level security test, install the PostgreSQL extra and set `FULCRUM_TEST_POSTGRES_URL` to a test database. Its role needs permission to create a test schema and must be subject to row-level security. From `frontend/` after installing dependencies, run `npm test` and `npm run build`. After installing the Python SDK, run `python -m unittest discover -s sdk/python/tests` from the repository root. From `sdk/typescript/`, run `npm ci` and `npm test`.
 
 ## Try the prompt analyzer
 

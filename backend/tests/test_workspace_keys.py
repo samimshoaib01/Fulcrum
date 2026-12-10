@@ -92,3 +92,24 @@ def test_upgrade_from_workspace_revision_one_preserves_existing_data(users):
     assert alice.get(home + "/routing/rule-sets").json() == [existing]
     assert _issue(alice, home)["key"]["version"] == 1
     assert alice.delete(home + f"/api-keys/{uuid4()}", headers=VERIFIED).status_code == 404
+
+
+def test_sdk_previews_and_diagnostics_require_their_respective_scopes(users):
+    _, alice, bob, _ = users
+    home = f"/workspaces/{workspace(alice, 'SDK')}"
+    other = f"/workspaces/{workspace(bob, 'Other')}"
+    generate = _auth(_issue(alice, home)["secret"])
+    read = _auth(_issue(alice, home, ["models:read"])["secret"])
+
+    preview = "/routing/preview"
+    response = alice.post(home + preview, headers=generate, json={"prompt": PROMPT}).raise_for_status().json()
+    assert response["decision"]["selected_model_id"].startswith("mock:")
+    assert alice.get(home + "/routing/requests").json()["items"] == []
+    assert alice.post(home + preview, headers=read, json={"prompt": PROMPT}).status_code == 403
+    assert bob.post(other + preview, headers=generate, json={"prompt": PROMPT}).status_code == 401
+
+    diagnostics = "/routing/provider-health"
+    assert alice.get(home + diagnostics, headers=read).raise_for_status().json()[0]["provider"] == "mock"
+    assert alice.get(home + diagnostics, headers=generate).status_code == 403
+    assert bob.get(other + diagnostics, headers=read).status_code == 401
+    assert alice.get(home + "/routing/requests", headers=read).status_code == 403

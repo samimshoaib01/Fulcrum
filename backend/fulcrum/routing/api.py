@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
-from fulcrum.workspaces.api import require_admin, require_generation, require_member
+from fulcrum.workspaces.api import require_admin, require_generation, require_member, require_models_read
 from fulcrum.billing.api import RequestBudget, require_profile
 from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
 from fulcrum.execution.generate import StreamSink
@@ -38,6 +38,7 @@ from .types import Preference, RoutingDecision, RoutingOptions
 
 api = APIRouter(prefix="/routing", tags=["routing"])
 generation_api = APIRouter(prefix="/routing", tags=["routing"])
+diagnostics_api = APIRouter(prefix="/routing", tags=["routing"])
 logger = logging.getLogger(__name__)
 
 
@@ -205,9 +206,11 @@ def _plans(
     ) for decision in decisions]
 
 
-@api.post("/preview", dependencies=[Depends(require_member)])
+@generation_api.post("/preview", dependencies=[Depends(require_generation)])
 def preview(body: RoutingPreviewRequest, request: Request) -> RoutingPreview:
-    return _plans(body, request, request.app.state.model_router, (body.preference,))[0]
+    state = request.app.state
+    router = state.generation_router if request.state.api_key is not None else state.model_router
+    return _plans(body, request, router, (body.preference,))[0]
 
 
 @api.post("/compare", dependencies=[Depends(require_member)])
@@ -230,7 +233,7 @@ def preview_rule_draft(body: DraftRulePreview, request: Request) -> RuleComparis
     return RuleComparison(baseline=baseline, draft=draft)
 
 
-@api.get("/provider-health")
+@diagnostics_api.get("/provider-health", dependencies=[Depends(require_models_read)])
 def provider_health(request: Request) -> tuple[ProviderHealth, ...]:
     executor: ModelExecutor = request.state.workspace.model_executor
     return executor.provider_health()
