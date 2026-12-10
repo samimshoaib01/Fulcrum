@@ -3,10 +3,11 @@ from decimal import Decimal
 from uuid import UUID
 
 from anyio import CancelScope
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import Depends, APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.exc import SQLAlchemyError
 
+from fulcrum.workspaces.api import require_admin
 from fulcrum.execution.budget import AttemptReservation, BudgetUnavailable
 from fulcrum.providers.types import TokenUsage
 from fulcrum.storage.billing import BillingStore, UnknownBillingProfile, UnknownComparisonModel
@@ -61,13 +62,18 @@ def require_profile(store: BillingStore, profile_id: UUID) -> BillingProfile:
 
 @api.get("/models")
 def comparison_models(request: Request) -> list[str]:
-    store: BillingStore = request.app.state.billing_store
+    store: BillingStore = request.state.workspace.billing_store
     return store.comparison_models()
 
 
-@api.post("/profiles", status_code=201)
+@api.get("/profiles")
+def list_profiles(request: Request) -> list[BillingProfile]:
+    return request.state.workspace.billing_store.list()
+
+
+@api.post("/profiles", status_code=201, dependencies=[Depends(require_admin)])
 def create_profile(body: BillingSettings, request: Request) -> BillingProfile:
-    store: BillingStore = request.app.state.billing_store
+    store: BillingStore = request.state.workspace.billing_store
     try:
         return store.save(body)
     except (UnknownComparisonModel, SQLAlchemyError) as error:
@@ -76,12 +82,12 @@ def create_profile(body: BillingSettings, request: Request) -> BillingProfile:
 
 @api.get("/profiles/{profile_id}")
 def get_profile(profile_id: UUID, request: Request) -> BillingProfile:
-    return require_profile(request.app.state.billing_store, profile_id)
+    return require_profile(request.state.workspace.billing_store, profile_id)
 
 
-@api.put("/profiles/{profile_id}")
+@api.put("/profiles/{profile_id}", dependencies=[Depends(require_admin)])
 def update_profile(profile_id: UUID, body: BillingSettings, request: Request) -> BillingProfile:
-    store: BillingStore = request.app.state.billing_store
+    store: BillingStore = request.state.workspace.billing_store
     try:
         return store.save(body, profile_id)
     except (UnknownBillingProfile, UnknownComparisonModel, SQLAlchemyError) as error:
@@ -90,7 +96,7 @@ def update_profile(profile_id: UUID, body: BillingSettings, request: Request) ->
 
 @api.get("/profiles/{profile_id}/usage")
 def get_usage(profile_id: UUID, request: Request, comparison_model_id: str | None = None) -> BillingReport:
-    store: BillingStore = request.app.state.billing_store
+    store: BillingStore = request.state.workspace.billing_store
     try:
         return store.report(profile_id, comparison_model_id)
     except (UnknownBillingProfile, UnknownComparisonModel, SQLAlchemyError) as error:

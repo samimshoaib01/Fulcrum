@@ -6,7 +6,7 @@ from threading import Lock
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import JSON, Column, DateTime, ForeignKey, Index, Integer, MetaData, String, Table, select
+from sqlalchemy import JSON, Column, DateTime, ForeignKeyConstraint, Index, Integer, String, Table, UniqueConstraint, select
 from sqlalchemy.engine import Connection, Engine, Row
 from sqlalchemy.schema import CreateIndex, CreateTable
 
@@ -17,18 +17,22 @@ from fulcrum.execution.budget import AttemptReservation, BudgetLimit
 from fulcrum.model_catalog import ModelCatalog, ModelSpec
 from fulcrum.providers.types import TokenUsage
 
+from .workspace import LEGACY_WORKSPACE_ID, WorkspaceStore, workspace_column, workspace_metadata
+
 
 ZERO = Decimal(0)
-_metadata = MetaData()
 _profiles = Table(
-    "billing_profiles", _metadata,
+    "billing_profiles", workspace_metadata,
+    workspace_column(),
     Column("id", String(36), primary_key=True),
     Column("settings", JSON, nullable=False),
+    UniqueConstraint("workspace_id", "id"),
 )
 _attempts = Table(
-    "billing_attempts", _metadata,
+    "billing_attempts", workspace_metadata,
+    workspace_column(),
     Column("id", String(36), primary_key=True),
-    Column("profile_id", ForeignKey(_profiles.c.id), nullable=False),
+    Column("profile_id", String(36), nullable=False),
     Column("request_id", String(36), nullable=False),
     Column("started_at", DateTime(timezone=True), nullable=False),
     Column("model_id", String, nullable=False),
@@ -39,8 +43,9 @@ _attempts = Table(
     Column("input_tokens", Integer),
     Column("output_tokens", Integer),
     Column("required_capabilities", JSON, nullable=False),
+    ForeignKeyConstraint(["workspace_id", "profile_id"], ["billing_profiles.workspace_id", "billing_profiles.id"]),
 )
-_by_time = Index("ix_billing_attempts_profile_time", _attempts.c.profile_id, _attempts.c.started_at)
+_by_time = Index("ix_billing_attempts_profile_time", _attempts.c.workspace_id, _attempts.c.profile_id, _attempts.c.started_at)
 _by_request = Index("ix_billing_attempts_request", _attempts.c.request_id)
 
 
@@ -88,19 +93,22 @@ def _remaining(totals: CostTotals, limit: Decimal | None) -> Decimal | None:
     return None if limit is None else max(ZERO, limit - totals.spent_usd - totals.pending_usd)
 
 
-class BillingStore:
-    def __init__(self, engine: Engine, catalog: ModelCatalog, *, clock: Callable[[], datetime] = _now) -> None:
-        self._engine = engine
+class BillingStore(WorkspaceStore):
+    def __init__(
+        self, engine: Engine, catalog: ModelCatalog, workspace_id: str | None = None,
+        *, clock: Callable[[], datetime] = _now,
+    ) -> None:
+        super().__init__(engine, workspace_id or LEGACY_WORKSPACE_ID)
         self._catalog = catalog
         self._clock = clock
         self._initialize_lock = Lock()
-        self._initialized = False
+        self._initialized = workspace_id is not None
 
     def _initialize(self) -> None:
         with self._initialize_lock:
             if self._initialized:
                 return
-            with self._engine.begin() as connection:
+            with self._transaction() as connection:
                 for table in (_profiles, _attempts):
                     connection.execute(CreateTable(table, if_not_exists=True))
                 for index in (_by_time, _by_request):
@@ -121,42 +129,50 @@ class BillingStore:
     def save(self, settings: BillingSettings, profile_id: UUID | None = None) -> BillingProfile:
         self._model(settings.baseline_model_id)
         self._initialize()
-        with self._engine.begin() as connection:
+        with self._transaction() as connection:
             if profile_id is None:
                 profile_id = uuid4()
-                connection.execute(_profiles.insert().values(id=str(profile_id), settings=settings.model_dump(mode="json")))
-            else:
-                updated = connection.execute(_profiles.update().where(_profiles.c.id == str(profile_id)).values(
-                    settings=settings.model_dump(mode="json"),
+                connection.execute(_profiles.insert().values(
+                    workspace_id=self._workspace_id, id=str(profile_id), settings=settings.model_dump(mode="json"),
                 ))
+            else:
+                updated = connection.execute(_profiles.update().where(
+                    self._scope(_profiles), _profiles.c.id == str(profile_id),
+                ).values(settings=settings.model_dump(mode="json")))
                 if updated.rowcount == 0:
                     raise UnknownBillingProfile
         return BillingProfile(id=profile_id, **settings.model_dump())
 
-    @staticmethod
-    def _profile(connection: Connection, profile_id: UUID, *, lock: bool = False) -> BillingProfile:
+    def _profile(self, connection: Connection, profile_id: UUID, *, lock: bool = False) -> BillingProfile:
         if lock:
             # Acquire the write lock before reading balances. PostgreSQL locks this row
             # and SQLite serializes writers. Separate backend processes share the lock.
-            query = _profiles.update().where(_profiles.c.id == str(profile_id)).values(
+            query = _profiles.update().where(self._scope(_profiles), _profiles.c.id == str(profile_id)).values(
                 settings=_profiles.c.settings,
             ).returning(_profiles.c.settings)
         else:
-            query = select(_profiles.c.settings).where(_profiles.c.id == str(profile_id))
+            query = select(_profiles.c.settings).where(self._scope(_profiles), _profiles.c.id == str(profile_id))
         settings = connection.scalar(query)
         if settings is None:
             raise UnknownBillingProfile
         return BillingProfile(id=profile_id, **settings)
 
+    def list(self) -> list[BillingProfile]:
+        self._initialize()
+        with self._transaction() as connection:
+            rows = connection.execute(select(_profiles.c.id, _profiles.c.settings).where(
+                self._scope(_profiles),
+            ).order_by(_profiles.c.id))
+            return [BillingProfile(id=row.id, **row.settings) for row in rows]
+
     def get(self, profile_id: UUID) -> BillingProfile:
         self._initialize()
-        with self._engine.connect() as connection:
+        with self._transaction() as connection:
             return self._profile(connection, profile_id)
 
-    @staticmethod
-    def _period_attempts(profile_id: UUID, start: datetime, end: datetime):
+    def _period_attempts(self, profile_id: UUID, start: datetime, end: datetime):
         return select(_attempts).where(
-            _attempts.c.profile_id == str(profile_id),
+            self._scope(_attempts), _attempts.c.profile_id == str(profile_id),
             _attempts.c.started_at >= start, _attempts.c.started_at < end,
             _attempts.c.status != "skipped",
         )
@@ -166,7 +182,7 @@ class BillingStore:
         required_capabilities: tuple[str, ...],
     ) -> AttemptReservation:
         self._initialize()
-        with self._engine.begin() as connection:
+        with self._transaction() as connection:
             profile = self._profile(connection, profile_id, lock=True)
             now = self._clock()
             limits = []
@@ -183,7 +199,7 @@ class BillingStore:
 
             reservation_id = uuid4()
             connection.execute(_attempts.insert().values(
-                id=str(reservation_id), profile_id=str(profile_id), request_id=str(request_id),
+                workspace_id=self._workspace_id, id=str(reservation_id), profile_id=str(profile_id), request_id=str(request_id),
                 started_at=now, model_id=model_id, provider=self._catalog.get(model_id).provider.value,
                 reserved_usd=str(estimate), status="reserved", required_capabilities=list(required_capabilities),
             ))
@@ -192,10 +208,10 @@ class BillingStore:
     def settle(
         self, profile_id: UUID, reservation_id: UUID, cost: Decimal | None, usage: TokenUsage | None, status: str,
     ) -> None:
-        with self._engine.begin() as connection:
+        with self._transaction() as connection:
             self._profile(connection, profile_id, lock=True)
             connection.execute(_attempts.update().where(
-                _attempts.c.id == str(reservation_id), _attempts.c.profile_id == str(profile_id),
+                self._scope(_attempts), _attempts.c.id == str(reservation_id), _attempts.c.profile_id == str(profile_id),
                 _attempts.c.status == "reserved",
             ).values(
                 spent_usd=str(cost) if cost is not None else None, status=status,
@@ -205,7 +221,7 @@ class BillingStore:
 
     def report(self, profile_id: UUID, comparison_model_id: str | None = None) -> BillingReport:
         self._initialize()
-        with self._engine.begin() as connection:
+        with self._transaction() as connection:
             profile = self._profile(connection, profile_id, lock=True)
             baseline_id = comparison_model_id if comparison_model_id is not None else profile.baseline_model_id
             baseline = self._model(comparison_model_id)
@@ -245,7 +261,7 @@ class BillingStore:
                 request_ids = query.with_only_columns(_attempts.c.request_id).where(_attempts.c.status == "completed")
                 all_attempts = defaultdict(list)
                 for row in connection.execute(select(_attempts).where(
-                    _attempts.c.profile_id == str(profile.id), _attempts.c.request_id.in_(request_ids),
+                    self._scope(_attempts), _attempts.c.profile_id == str(profile.id), _attempts.c.request_id.in_(request_ids),
                     _attempts.c.status != "skipped",
                 )):
                     all_attempts[row.request_id].append(row)

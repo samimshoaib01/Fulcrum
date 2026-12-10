@@ -4,7 +4,9 @@ from threading import Barrier
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi.testclient import TestClient
+from workspace_client import TestClient
+
+from fulcrum.storage.workspace import LEGACY_WORKSPACE_ID
 
 from fulcrum.config import Settings
 from fulcrum.experiments.analysis import Observation, compare_to_control, mark_frontier, summarize
@@ -74,7 +76,7 @@ def test_assignment_execution_grades_and_results_survive_restart(settings):
         assert client.get("/experiments").json() == [experiment]
         assert FIXED in client.get("/experiments/models").json()
         assert all(row["assigned_requests"] == 0 for row in _report(client, eid)["arms"])
-        subjects = _subjects(client.app.state.experiment_store, eid)
+        subjects = _subjects(client.app.state.workspace_services(LEGACY_WORKSPACE_ID).experiment_store, eid)
         control = _generate(client, eid, subjects["control"])
         variant = _generate(client, eid, subjects["cost"], preference="quality")
         assert control["execution"]["served_model_id"] == FIXED
@@ -120,7 +122,7 @@ def test_assignment_execution_grades_and_results_survive_restart(settings):
 def test_experiment_keeps_billing_and_saved_rules(settings):
     with TestClient(create_app(settings)) as client:
         eid = _create(client)["id"]
-        subject = _subjects(client.app.state.experiment_store, eid)["control"]
+        subject = _subjects(client.app.state.workspace_services(LEGACY_WORKSPACE_ID).experiment_store, eid)["control"]
         rule_set = client.post("/routing/rule-sets", json={"rules": [{
             "id": "user-override", "action": {"type": "force_model", "model_id": "mock:fast"},
         }]}).raise_for_status().json()
@@ -135,7 +137,7 @@ def test_experiment_keeps_billing_and_saved_rules(settings):
 def test_sampled_failures_count_and_unserved_answers_cannot_be_graded(settings):
     with TestClient(create_app(settings)) as client:
         eid = _create(client)["id"]
-        subject = _subjects(client.app.state.experiment_store, eid)["control"]
+        subject = _subjects(client.app.state.workspace_services(LEGACY_WORKSPACE_ID).experiment_store, eid)["control"]
         result = _generate(client, eid, subject, required_capabilities=["vision"])
         assert result["execution"]["status"] == "no_eligible_models"
         assert _grade(client, eid, result["request_id"], True).status_code == 409
@@ -165,7 +167,7 @@ def test_unsampled_requests_are_counted_but_only_sampled_answers_can_be_graded(s
     with TestClient(create_app(settings)) as client:
         eid = _create(client, {**CONFIG, "grading_sample_percent": 1})["id"]
         subject = uuid4()
-        assignment = client.app.state.experiment_store.assign(UUID(eid), subject)
+        assignment = client.app.state.workspace_services(LEGACY_WORKSPACE_ID).experiment_store.assign(UUID(eid), subject)
         candidate = next(UUID(int=index) for index in range(100) if not assignment.exposure(UUID(int=index)).grading_sampled)
         monkeypatch.setattr("fulcrum.storage.routing_history.uuid4", lambda: candidate)
         result = _generate(client, eid, str(subject))

@@ -1,7 +1,9 @@
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from functools import lru_cache
 
 import httpx2
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -26,6 +28,21 @@ from fulcrum.storage.model_performance import MeasuredPerformanceStore
 from fulcrum.storage.overview import OverviewStore
 from fulcrum.storage.routing_history import RoutingHistoryStore
 from fulcrum.storage.routing_rules import RoutingRuleStore
+from fulcrum.workspaces.api import api as auth_api, bind_stores, members_api
+from fulcrum.workspaces.store import AccessStore
+
+
+@dataclass
+class WorkspaceServices:
+    billing_store: BillingStore
+    benchmark_store: BenchmarkStore
+    experiment_store: ExperimentStore
+    overview_store: OverviewStore
+    overview_updates: OverviewUpdates
+    performance_store: MeasuredPerformanceStore
+    routing_history_store: RoutingHistoryStore
+    routing_rule_store: RoutingRuleStore
+    model_executor: ModelExecutor
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -34,57 +51,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         active_settings = settings if settings is not None else Settings()
         engine = make_engine(active_settings.database_url)
         app.state.database_engine = engine
+        app.state.access_store = AccessStore(engine)
+        app.state.session_secure_cookie = active_settings.session_secure_cookie
         try:
             catalog = load_model_catalog(settings=active_settings)
             app.state.model_catalog = catalog
-            app.state.overview_store = OverviewStore(engine)
-            app.state.overview_updates = OverviewUpdates()
             providers = {Provider(name) for name in active_settings.routing_available_providers}
             app.state.model_router = ModelRouter(catalog, providers)
-            app.state.performance_store = MeasuredPerformanceStore(engine, catalog)
-            app.state.routing_rule_store = RoutingRuleStore(engine, catalog)
-            app.state.routing_history_store = RoutingHistoryStore(engine)
-            app.state.billing_store = BillingStore(engine, catalog)
-            app.state.benchmark_store = BenchmarkStore(engine)
             app.state.routing_exploration = ThompsonExploration(active_settings.routing_exploration_rate)
             with create_prompt_analyzer(active_settings) as analyzer:
                 async with httpx2.AsyncClient() as provider_client:
                     adapters = make_providers(active_settings, provider_client)
                     app.state.provider_capabilities = {name: adapter.capabilities for name, adapter in adapters.items()}
-                    app.state.experiment_store = ExperimentStore(
-                        engine, frozenset(key for key, model in catalog.enabled_models().items() if model.provider in adapters),
+                    model_ids = frozenset(
+                        key for key, model in catalog.enabled_models().items() if model.provider in adapters
                     )
                     app.state.generation_router = ModelRouter(
-                        catalog, adapters.keys(),
-                        provider_capabilities=app.state.provider_capabilities,
+                        catalog, adapters.keys(), provider_capabilities=app.state.provider_capabilities,
                     )
-                    app.state.model_executor = ModelExecutor(
-                        catalog, adapters,
-                        timeout_seconds=active_settings.generation_timeout_seconds,
-                        attempt_timeout_seconds=active_settings.generation_attempt_timeout_seconds,
-                        retry_policy=RetryPolicy(
-                            max_retries=active_settings.generation_max_retries,
-                            initial_backoff_seconds=active_settings.generation_initial_backoff_seconds,
-                            max_backoff_seconds=active_settings.generation_max_backoff_seconds,
-                        ),
-                        circuit_breaker=ProviderCircuitBreaker(
-                            adapters.keys(),
-                            failure_threshold=active_settings.provider_circuit_failure_threshold,
-                            cooldown_seconds=active_settings.provider_circuit_cooldown_seconds,
-                        ),
+                    retry_policy = RetryPolicy(
+                        max_retries=active_settings.generation_max_retries,
+                        initial_backoff_seconds=active_settings.generation_initial_backoff_seconds,
+                        max_backoff_seconds=active_settings.generation_max_backoff_seconds,
                     )
+
+                    @lru_cache(maxsize=256)
+                    def workspace_services(workspace_id: str) -> WorkspaceServices:
+                        executor = ModelExecutor(
+                            catalog, adapters, timeout_seconds=active_settings.generation_timeout_seconds,
+                            attempt_timeout_seconds=active_settings.generation_attempt_timeout_seconds,
+                            retry_policy=retry_policy,
+                            circuit_breaker=ProviderCircuitBreaker(
+                                adapters.keys(),
+                                failure_threshold=active_settings.provider_circuit_failure_threshold,
+                                cooldown_seconds=active_settings.provider_circuit_cooldown_seconds,
+                            ),
+                        )
+                        return WorkspaceServices(
+                            billing_store=BillingStore(engine, catalog, workspace_id),
+                            benchmark_store=BenchmarkStore(engine, workspace_id),
+                            experiment_store=ExperimentStore(engine, model_ids, workspace_id),
+                            overview_store=OverviewStore(engine, workspace_id),
+                            overview_updates=OverviewUpdates(),
+                            performance_store=MeasuredPerformanceStore(engine, catalog, workspace_id),
+                            routing_history_store=RoutingHistoryStore(engine, workspace_id),
+                            routing_rule_store=RoutingRuleStore(engine, catalog, workspace_id),
+                            model_executor=executor,
+                        )
+
+                    app.state.workspace_services = workspace_services
                     app.state.prompt_analyzer = analyzer
                     yield
         finally:
             engine.dispose()
 
     app = FastAPI(title="Fulcrum", lifespan=lifespan)
-    app.include_router(routing_api)
-    app.include_router(billing_api)
-    app.include_router(experiments_api)
-    app.include_router(overview_api)
-    app.include_router(models_api)
-    app.include_router(benchmarks_api)
+    app.include_router(auth_api)
+    workspace_api = APIRouter(prefix="/workspaces/{workspace_id}", dependencies=[Depends(bind_stores)])
+    for api in (routing_api, billing_api, experiments_api, overview_api, models_api, benchmarks_api, members_api):
+        workspace_api.include_router(api)
+    app.include_router(workspace_api)
+
+    @app.exception_handler(SQLAlchemyError)
+    async def database_error(request: Request, error: SQLAlchemyError):
+        return JSONResponse(status_code=503, content={"detail": "Fulcrum database is unavailable."})
 
     @app.get(
         "/health",

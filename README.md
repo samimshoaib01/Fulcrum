@@ -13,7 +13,8 @@ Fulcrum is an LLM routing project with a Python and FastAPI backend and a React 
 | `backend/fulcrum/routing/` | Eligibility filters, scoring by user preference, and decision explanations |
 | `backend/fulcrum/providers/` | Provider adapters and normalized generation results |
 | `backend/fulcrum/execution/` | Generation attempts, timeouts, usage, and fallback |
-| `backend/fulcrum/storage/` | SQLAlchemy connection setup and measured model performance |
+| `backend/fulcrum/storage/` | Workspace-scoped SQLAlchemy stores |
+| `backend/fulcrum/workspaces/` | Sign-in, workspace permissions, and database migration |
 | `backend/fulcrum/evaluation/` | Benchmarking and policy comparison |
 | `backend/tests/` | Backend tests using pytest |
 | `frontend/` | React app, Vite configuration, and Vitest tests |
@@ -29,7 +30,9 @@ cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
-python -m uvicorn fulcrum.main:app --reload
+python -m fulcrum.workspaces migrate
+python -m fulcrum.workspaces create-user admin --claim-legacy
+FULCRUM_SESSION_SECURE_COOKIE=false python -m uvicorn fulcrum.main:app --reload
 ```
 
 Check [API health](http://127.0.0.1:8000/health) or open the [interactive API docs](http://127.0.0.1:8000/docs). A successful health check returns `{"status":"ok","database":"ok"}`. A database connection failure returns HTTP 503.
@@ -42,11 +45,27 @@ npm ci
 npm run dev
 ```
 
-Open the URL Vite prints, usually [localhost:5173](http://localhost:5173). The development proxy forwards the frontend's `/health` request to FastAPI on port 8000. To serve the production build later, configure the frontend host to forward `/health` to the backend on the same origin.
+Open the URL Vite prints, usually [localhost:5173](http://localhost:5173), and sign in with the account you created. Use the workspace selector to switch or create workspaces. For deployment, serve the dashboard over HTTPS and forward `/auth`, `/workspaces`, and `/health` to FastAPI on the same origin. Keep the default secure cookie setting over HTTPS.
+
+## Workspaces and sign-in
+
+Back up an existing database and stop the old backend before running `python -m fulcrum.workspaces migrate`. The migration preserves existing resource IDs, assignments, grades, usage records, benchmark summaries, and learning counts in the private **Default workspace**. The migration is transactional and can be rerun. Assign that workspace to its operator by creating the account with `--claim-legacy` or running `python -m fulcrum.workspaces claim-legacy USERNAME` for an existing account.
+
+Provision additional accounts with `python -m fulcrum.workspaces create-user USERNAME`. Workspace owners use **Members** to assign roles to those accounts. Sign-in uses a revocable cookie session that expires after 12 hours.
+
+| Role | Workspace access |
+| --- | --- |
+| Viewer | Read dashboard data, live updates, and exports |
+| Member | Viewer access, prompt preview and generation, and request feedback |
+| Admin | Member access, plus management of rules, billing profiles, experiments, grades, and benchmark reports |
+| Owner | Admin access, plus membership management |
+
+Every workspace API route has the prefix `/workspaces/{workspace_id}`, including the shorter route examples below. Authenticate by posting a username and password as JSON to `/auth/login`, then send the session cookie on each request. Send the `X-Fulcrum-Request: 1` header for writes, including sign-in. Use `GET /auth/workspaces` to find workspace IDs.
+
 
 ## Run checks
 
-From `backend/` with the virtual environment active, run `python -m pytest`. From `frontend/` after installing dependencies, run `npm test` and `npm run build`.
+From `backend/` with the virtual environment active, run `python -m pytest`. To include the row-level security test, install the PostgreSQL extra and set `FULCRUM_TEST_POSTGRES_URL` to a test database. Its role needs permission to create a test schema and must be subject to row-level security. From `frontend/` after installing dependencies, run `npm test` and `npm run build`.
 
 ## Try the prompt analyzer
 
@@ -171,11 +190,11 @@ Record benchmark or telemetry summaries with `MeasuredPerformanceStore.record()`
 
 ## Preview a routing decision
 
-Start FastAPI and try `POST /routing/preview` in the interactive API docs. The preview analyzes the prompt and ranks models. The endpoint returns a routing plan before any answer generation. [Interactive API docs](http://127.0.0.1:8000/docs)
+Sign in on the dashboard, then use Playground or call `POST /routing/preview` in your workspace. The preview analyzes the prompt and ranks models. The endpoint returns a routing plan before any answer generation. For the shell examples, set `FULCRUM_COOKIE_JAR` to the cookie file saved by curl at sign-in and `FULCRUM_WORKSPACE_URL` to the API origin followed by `/workspaces/{workspace_id}`. [Interactive API docs](http://127.0.0.1:8000/docs)
 
 ```bash
-curl -X POST http://127.0.0.1:8000/routing/preview \
-  -H 'Content-Type: application/json' \
+curl -b "$FULCRUM_COOKIE_JAR" -X POST "$FULCRUM_WORKSPACE_URL/routing/preview" \
+  -H 'X-Fulcrum-Request: 1' -H 'Content-Type: application/json' \
   -d '{"prompt":"What is the capital of France?","preference":"balanced","input_tokens":32}'
 ```
 
@@ -215,7 +234,7 @@ Open **Models & providers** to compare catalog rates, context windows, effective
 
 In **Rules**, add and reorder model preferences, forced choices, exclusions, and request cost caps. **Compare with draft** applies unsaved rules to a routing preview and shows the route with and without the rules. Saving creates or replaces the selected rule set. **Open in Playground** carries its ID into the next generation settings.
 
-In **Benchmarks**, import a JSON report from the evaluation CLI, or add `--save-run` to an evaluation command to save its summary directly to the configured database. The dashboard stores summaries and group metrics. The CLI's full JSON output also contains per-case results. Choose a task group and fixed-model baseline to compare pass rates, known cost, cost per pass, and live p95 latency.
+In **Benchmarks**, import a JSON report from the evaluation CLI, or add `--save-run --workspace-id WORKSPACE_ID` to an evaluation command to save its summary directly to the configured database. The dashboard stores summaries and group metrics. The CLI's full JSON output also contains per-case results. Choose a task group and fixed-model baseline to compare pass rates, known cost, cost per pass, and live p95 latency.
 
 CSV and JSON are available on the dashboard data panels. A Requests list export includes every row matching the active filters. A benchmark CSV uses the selected group, and a benchmark JSON contains the saved summary for the full run and can be reimported. The theme switch in the header saves the light or dark choice in the browser.
 
@@ -249,15 +268,15 @@ The first matching `force_model` rule takes priority over any preference. The na
 
 Use the returned UUID as `rule_set_id` in `POST /routing/preview`. The `rule_trace` lists matching rules, which ones applied or were skipped, and why. Candidate reasons include the IDs of rules responsible for a boost or rejection. If Fulcrum cannot load the requested rule set, the preview stops before model selection and returns an error.
 
-Rule sets are saved in the configured SQLAlchemy database. Use `GET /routing/rule-sets/{id}` to read a list and `PUT /routing/rule-sets/{id}` to replace it atomically. An empty list clears the rules. These endpoints use UUID-based profiles for local development. For a shared deployment, put them behind authentication and verify ownership before reading, editing, or applying a profile.
+Rule sets are saved in the configured SQLAlchemy database. Use `GET /routing/rule-sets/{id}` to read a list and `PUT /routing/rule-sets/{id}` to replace it atomically. An empty list clears the rules. Members can apply rules from their workspace, and admins and owners can save or replace them.
 
 ## Generate a response
 
 Send a text prompt to `POST /routing/generate`. It accepts the same routing preferences, token estimates, budget, and saved rule set as the preview. The response includes the original routing decision, the model that served the answer, and each attempt with its duration, usage, estimated cost, or error. The default setup runs against the mock provider. [Interactive API docs](http://127.0.0.1:8000/docs)
 
 ```bash
-curl -X POST http://127.0.0.1:8000/routing/generate \
-  -H 'Content-Type: application/json' \
+curl -b "$FULCRUM_COOKIE_JAR" -X POST "$FULCRUM_WORKSPACE_URL/routing/generate" \
+  -H 'X-Fulcrum-Request: 1' -H 'Content-Type: application/json' \
   -d '{"prompt":"What is the capital of France?","preference":"balanced","max_output_tokens":64}'
 ```
 
@@ -288,7 +307,7 @@ Set credentials in `backend/.env` or the backend process environment. Ollama gen
 
 The generation deadline covers calls and backoff. Timeouts, rate limits, and provider outages allow one retry by default. Backoff grows exponentially with jitter and honors a provider's `Retry-After` when the wait fits. After a transient failure exhausts its retry options, subsequent candidates on that provider are skipped for the request. An unavailable model ID or unusable response can advance to the next ranked model without a same-model retry.
 
-After three consecutive transient failures, a provider's circuit opens for 30 seconds by default. During that period the executor skips the provider and can try an eligible fallback. After cooldown, one request can probe it. A successful probe closes the circuit, and another transient failure reopens it. `GET /routing/provider-health` reports the circuit, recent error, attempt counts, and cooldown for each configured adapter. Health is observed from actual calls and is held in memory per backend process.
+After three consecutive transient failures, a provider's circuit opens for 30 seconds by default. During that period the executor skips the provider and can try an eligible fallback. After cooldown, one request can probe it. A successful probe closes the circuit, and another transient failure reopens it. `GET /routing/provider-health` reports the circuit, recent error, attempt counts, and cooldown for each configured adapter. Health is observed from actual calls and held in memory per workspace and backend process.
 
 | Setting | Default |
 | --- | ---: |
@@ -306,7 +325,7 @@ Fulcrum starts with each model's configured or benchmark quality estimate. Feedb
 
 Generation returns a `request_id`. Use `GET /routing/requests/{id}` to see the routing decision, execution attempts, served model, and latest feedback. History omits the raw prompt and answer. If finalization fails after the provider runs, the response still includes the execution outcome and reports `history_saved: false`.
 
-Use `PUT /routing/requests/{id}/feedback` with `{"rating":"positive"}` or `{"rating":"negative"}`. Send `{"rating":null}` to clear the rating. Editing replaces the old vote in the same transaction that updates learning state, and a repeated submission counts once. If a fallback answered, its model gets the feedback. The current UUID-based API is for local development. A shared deployment needs authentication and ownership checks for history and feedback.
+Use `PUT /routing/requests/{id}/feedback` with `{"rating":"positive"}` or `{"rating":"negative"}`. Send `{"rating":null}` to clear the rating. Editing replaces the old vote in the same transaction that updates learning state, and a repeated submission counts once. If a fallback answered, its model gets the feedback. Feedback updates the served model’s quality estimate within the workspace.
 
 ## Track spend, savings, and budgets
 
@@ -368,7 +387,7 @@ python -m fulcrum.evaluation routerbench /path/to/routerbench.csv \
 
 The replay catalog has illustrative historical estimates to drive selection. The report uses the dataset's recorded quality and cost. Replay uses heuristics and looks up the selected model's result, so the latency metric is unavailable. It does not simulate retries or fallbacks.
 
-Pass `--measurements-db /path/to/calibration.db` to use a read-only SQLite snapshot from earlier, separate calibration traffic. Keep those prompts separate from the scored cases. Qualifying latency and output-token readings then inform live or replay routing for matching model versions and request categories. Reports include how often selected models used measured inputs. For historical RouterBench models without telemetry, the replay uses catalog estimates.
+Pass `--measurements-db /path/to/calibration.db --workspace-id WORKSPACE_ID` to use a read-only SQLite snapshot from earlier, separate calibration traffic. Upgrade a copy of a legacy snapshot before using it for calibration. Keep those prompts separate from the scored cases. Qualifying latency and output-token readings then inform live or replay routing for matching model versions and request categories. Reports include how often selected models used measured inputs. For historical RouterBench models without telemetry, the replay uses catalog estimates.
 
 The JSON report includes a case fingerprint, the model catalog used, per-case decisions, results by task group, and direct comparisons with each fixed baseline. Compare pass rate, mean score, estimated generation cost per pass, and live p95 latency. Live latency covers prompt analysis, routing, and generation, including retries, and excludes grading. Calls without complete usage reduce cost coverage, and the report omits total-cost comparisons when either arm has incomplete coverage.
 
@@ -393,10 +412,10 @@ For a sampled answer, have your evaluator submit `{"passed":true}` or `{"passed"
 
 `GET /experiments/{id}/results` returns persistent results. Filter by `task` and `complexity` in the API or dashboard. Estimated cost per 1,000 finalized requests includes usage reported by all attempts. Arms with unpriced finalized requests show known spend and coverage separately and have no cost coordinate on the frontier. Quality is the pass rate among graded sampled requests. Use the graded/sample counts to judge coverage, and the approximate 95% intervals to assess precision. Intervals account for repeated requests from the same subject using an effective sample size and are unavailable when only one subject has grades.
 
-The frontier highlights arms for which no other arm is both cheaper or equal in cost and better or equal in quality, with at least one strict improvement. The optional `max_p95_latency_ms` filter constrains the frontier. The dashboard also shows unserved rate and deltas from the control. Experiment endpoints are local-development interfaces. In a shared deployment, scope access and derive subject IDs on the server so clients cannot choose their own assignments or submit unauthorized grades.
+The frontier highlights arms for which no other arm is both cheaper or equal in cost and better or equal in quality, with at least one strict improvement. The optional `max_p95_latency_ms` filter constrains the frontier. The dashboard also shows unserved rate and deltas from the control. Admins and owners manage experiments and submit grades in their workspace. When integrating live traffic, derive stable subject IDs in the calling service.
 
 ## Database configuration
 
-The default URL is `sqlite:///./fulcrum.db`. SQLite creates the file in `backend/` when the health endpoint first connects, provided you start the server there. To change the URL, copy `backend/.env.example` to `backend/.env` and edit `FULCRUM_DATABASE_URL`, or set it in your shell. Shell settings take precedence.
+The default URL is `sqlite:///./fulcrum.db`. Run the migration from `backend/` to initialize that file. To change the URL, copy `backend/.env.example` to `backend/.env` and edit `FULCRUM_DATABASE_URL`, or set it in your shell. Shell settings take precedence.
 
-To use PostgreSQL later, provision a database, install the optional driver with `python -m pip install -e '.[dev,postgres]'` from `backend/`, and set the URL to the form `postgresql+psycopg://user:password@host:5432/dbname`. The backend creates the rule, history, learning, billing, and experiment tables on first use. [SQLAlchemy connection URL documentation](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls)
+For a shared deployment with PostgreSQL, provision a database, install the optional driver with `python -m pip install -e '.[dev,postgres]'` from `backend/`, and set the URL to the form `postgresql+psycopg://user:password@host:5432/dbname`. Run the migration with the schema owner before starting the API. The migration enables row-level security on workspace data. Give the API role schema usage, table read and write privileges, and sequence usage. Use a runtime role without superuser or `BYPASSRLS` privileges. [SQLAlchemy connection URL documentation](https://docs.sqlalchemy.org/en/20/core/engines.html#database-urls)

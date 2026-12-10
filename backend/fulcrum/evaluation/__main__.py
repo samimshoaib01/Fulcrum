@@ -9,8 +9,10 @@ from decimal import Decimal
 from functools import cache
 from pathlib import Path
 from random import Random
+from uuid import UUID
 
 import httpx2
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from fulcrum.config import Settings
@@ -21,6 +23,8 @@ from fulcrum.storage.benchmarks import BenchmarkStore
 from fulcrum.storage.database import make_engine
 from fulcrum.storage.model_performance import MeasuredPerformanceStore
 from fulcrum.storage.routing_history import RoutingHistoryStore
+from fulcrum.storage.workspace import LEGACY_WORKSPACE_ID
+from fulcrum.workspaces.store import workspaces
 
 from .datasets import load_cases
 from .graders import HumanEvalGrader, gsm8k_grade, mmlu_grade
@@ -42,6 +46,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--human-eval-image", default="python:3.11-slim")
     parser.add_argument("--measurements-db", type=Path, help="Optional SQLite snapshot from separate calibration traffic")
     parser.add_argument("--output", type=Path, help="Write full JSON report to this path instead of stdout")
+    parser.add_argument("--workspace-id", type=UUID, default=UUID(LEGACY_WORKSPACE_ID),
+                        help="Workspace for saved runs and calibration snapshots. Defaults to the migrated workspace.")
     parser.add_argument("--save-run", action="store_true", help="Save the summary to the configured dashboard database")
     return parser
 
@@ -65,7 +71,7 @@ def _pool(catalog: ModelCatalog, ids: list[str] | None, available) -> ModelCatal
 
 
 @contextmanager
-def _measurements(path: Path | None, catalog: ModelCatalog):
+def _measurements(path: Path | None, catalog: ModelCatalog, workspace_id: str = LEGACY_WORKSPACE_ID):
     if path is None:
         yield None
         return
@@ -73,7 +79,7 @@ def _measurements(path: Path | None, catalog: ModelCatalog):
         raise ValueError("The calibration database must be an existing SQLite file")
     engine = make_engine(f"sqlite:///{path.resolve().as_uri()}?mode=ro&uri=true")
     try:
-        lookup = MeasuredPerformanceStore(engine, catalog).lookup(RoutingHistoryStore(engine))
+        lookup = MeasuredPerformanceStore(engine, catalog, workspace_id).lookup(RoutingHistoryStore(engine, workspace_id))
         if lookup is None:
             raise ValueError("The calibration database has no Fulcrum measurements or history")
         yield cache(lookup)
@@ -94,7 +100,7 @@ async def _run(args) -> dict:
             raise ValueError("Use --replay-model to define the complete RouterBench pool")
         pool = _pool(catalog, list(mapping), {model.provider for model in catalog.models.values()})
         arms = build_arms(pool, args.fixed, settings)
-        with _measurements(args.measurements_db, pool) as measure:
+        with _measurements(args.measurements_db, pool, str(args.workspace_id)) as measure:
             results = replay(cases, arms, HeuristicPromptAnalyzer(), args.max_output_tokens, measure)
     else:
         if mapping:
@@ -109,7 +115,7 @@ async def _run(args) -> dict:
             providers = make_providers(settings, client)
             pool = _pool(catalog, args.model, providers)
             arms = build_arms(pool, args.fixed, settings, providers)
-            with create_prompt_analyzer(settings) as analyzer, _measurements(args.measurements_db, pool) as measure:
+            with create_prompt_analyzer(settings) as analyzer, _measurements(args.measurements_db, pool, str(args.workspace_id)) as measure:
                 results = await live(cases, arms, analyzer, grader, args.max_output_tokens, args.seed, measure)
 
     summaries = summarize(results)
@@ -158,7 +164,11 @@ def main() -> None:
         if args.save_run:
             engine = make_engine(Settings().database_url)
             try:
-                BenchmarkStore(engine).save(BenchmarkReport.model_validate(report))
+                workspace_id = str(args.workspace_id)
+                with engine.connect() as connection:
+                    if connection.scalar(select(workspaces.c.id).where(workspaces.c.id == workspace_id)) is None:
+                        raise ValueError("Workspace was not found. Run the workspace migration or select an existing workspace.")
+                BenchmarkStore(engine, workspace_id).save(BenchmarkReport.model_validate(report))
             finally:
                 engine.dispose()
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.SubprocessError, SQLAlchemyError) as error:

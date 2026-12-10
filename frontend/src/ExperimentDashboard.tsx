@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { request } from "./api";
+import { useWorkspaceApi } from "./workspaceApi";
 import { ExportButtons } from "./exports";
 import { ExperimentChart } from "./ExperimentChart";
 import { count, percent, usd, type Experiment, type ExperimentReport } from "./experimentTypes";
@@ -66,6 +66,8 @@ function ResultTable({ report }: { report: ExperimentReport }) {
 }
 
 export function ExperimentDashboard() {
+  const { request, workspace } = useWorkspaceApi();
+  const canManage = workspace.role === "owner" || workspace.role === "admin";
   const [experiments, setExperiments] = useState<Experiment[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [experimentId, setExperimentId] = useState("");
@@ -188,7 +190,7 @@ export function ExperimentDashboard() {
             </fieldset>
           ))}
           <div className="experiment-actions">
-            <button type="submit" disabled={busy || total !== 100}>Start experiment</button>
+            <button type="submit" disabled={busy || total !== 100 || !canManage}>Start experiment</button>
             {nextChoice && arms.length < 6 && <button type="button" className="experiment-secondary"
               onClick={() => setArms(splitEvenly([...arms, { label: display(nextChoice), strategy: nextChoice, allocation: 1 }]))}>
               Add variant
@@ -223,7 +225,7 @@ export function ExperimentDashboard() {
         </div>
         <div className="experiment-actions">
           <button type="button" className="experiment-secondary" onClick={() => setRefresh((version) => version + 1)}>Refresh results</button>
-          {current.stopped_at === null && <button type="button" className="experiment-secondary" disabled={busy}
+          {current.stopped_at === null && canManage && <button type="button" className="experiment-secondary" disabled={busy}
             onClick={() => void stop()}>Stop experiment</button>}
           <span role="status">{current.stopped_at ? "Stopped" : "Active"} · {current.strategy_version}</span>
         </div>

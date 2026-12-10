@@ -1,3 +1,4 @@
+import { useWorkspaceApi } from "./workspaceApi";
 import { useEffect, useState } from "react";
 import type { HealthStatus } from "./health";
 import { ExportButtons } from "./exports";
@@ -67,6 +68,7 @@ function LiveRequests({ rows }: { rows: RequestSummary[] | null }) {
 }
 
 export function OverviewDashboard({ onHealth }: { onHealth: (status: HealthStatus) => void }) {
+  const { url } = useWorkspaceApi();
   const [period, setPeriod] = useState<TrafficRange>("24h");
   const [connection, setConnection] = useState<"connecting" | "live" | "reconnecting">("connecting");
   const [snapshot, setSnapshot] = useState<OverviewSnapshot | null>(null);
@@ -75,7 +77,7 @@ export function OverviewDashboard({ onHealth }: { onHealth: (status: HealthStatu
   const [trafficError, setTrafficError] = useState(false);
 
   useEffect(() => {
-    const events = new EventSource(`/overview/live?range=${period}`);
+    const events = new EventSource(url(`/overview/live?range=${period}`));
     setConnection("connecting");
     setTraffic(null);
     setTrafficError(false);
@@ -94,7 +96,7 @@ export function OverviewDashboard({ onHealth }: { onHealth: (status: HealthStatu
     });
     events.addEventListener("traffic-unavailable", () => setTrafficError(true));
     return () => events.close();
-  }, [period, onHealth]);
+  }, [period, onHealth, url]);
 
   const totals = trafficTotals(traffic?.buckets ?? []);
   const requestCount = totals.completed + totals.failed + totals.unserved + totals.pending;

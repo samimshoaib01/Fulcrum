@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 import json
 from math import ceil
@@ -62,13 +62,15 @@ def _sse(event: str, payload: str) -> str:
 
 async def _events(
     history: RoutingHistoryStore, store: OverviewStore, catalog: ModelCatalog, executor: ModelExecutor,
-    updates: OverviewUpdates, period: TrafficRange,
+    updates: OverviewUpdates, period: TrafficRange, authorized: Callable[[], bool] | None = None,
 ) -> AsyncIterator[str]:
     last_snapshot = None
     last_traffic = float("-inf")
     traffic_dirty = True
     yield "retry: 1500\n\n"
     while True:
+        if authorized is not None and not await run_in_threadpool(authorized):
+            return
         change = updates.changed
         snapshot = await run_in_threadpool(_snapshot, history, catalog, executor)
         if last_snapshot is None or snapshot.recent_requests != last_snapshot.recent_requests:
@@ -97,7 +99,7 @@ async def _events(
 
 @api.get("/traffic")
 def traffic_history(request: Request, range: TrafficRange = "24h") -> TrafficHistory:
-    store: OverviewStore = request.app.state.overview_store
+    store: OverviewStore = request.state.workspace.overview_store
     try:
         return store.traffic(range)
     except SQLAlchemyError as error:
@@ -107,8 +109,17 @@ def traffic_history(request: Request, range: TrafficRange = "24h") -> TrafficHis
 @api.get("/live")
 async def live_overview(request: Request, range: TrafficRange = "24h") -> StreamingResponse:
     state = request.app.state
+    workspace = request.state.workspace
+
+    def authorized() -> bool:
+        try:
+            user_id = state.access_store.session_user(request.state.session_token)
+            return user_id is not None and state.access_store.role(user_id, request.state.workspace_id) is not None
+        except SQLAlchemyError:
+            return False
+
     return StreamingResponse(
-        _events(state.routing_history_store, state.overview_store, state.model_catalog,
-                state.model_executor, state.overview_updates, range),
-        media_type="text/event-stream", headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        _events(workspace.routing_history_store, workspace.overview_store, state.model_catalog,
+                workspace.model_executor, workspace.overview_updates, range, authorized),
+        media_type="text/event-stream", headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
     )

@@ -3,7 +3,9 @@ import io
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
+from workspace_client import TestClient
+
+from fulcrum.storage.workspace import LEGACY_WORKSPACE_ID
 
 from fulcrum.config import Settings
 from fulcrum.main import create_app
@@ -19,7 +21,7 @@ def settings(tmp_path):
 
 def test_models_label_measurements_and_match_capabilities_to_live_adapters(settings):
     with TestClient(create_app(settings)) as client:
-        store = client.app.state.performance_store
+        store = client.app.state.workspace_services(LEGACY_WORKSPACE_ID).performance_store
         store.initialize()
         store.record("mock:fast", TaskType.FACTUAL, ComplexityLevel.EASY, PerformanceMetric.P95_LATENCY_MS,
                      value=225, sample_count=21)
@@ -66,7 +68,7 @@ def test_rules_list_draft_comparison_and_priority_persist(settings):
 
 def test_filtered_history_exports_all_pages_without_raw_request_data(settings):
     with TestClient(create_app(settings)) as client:
-        store = client.app.state.routing_history_store
+        store = client.app.state.workspace_services(LEGACY_WORKSPACE_ID).routing_history_store
         for index in range(104):
             row = store.begin(TaskType.FACTUAL, ComplexityLevel.EASY, {"test_private_marker": "ignore"})
             model = "mock:fast" if index < 103 else "=not-a-formula"

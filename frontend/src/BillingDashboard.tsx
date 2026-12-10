@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { request } from "./api";
+import { useWorkspaceApi } from "./workspaceApi";
 import { ExportButtons } from "./exports";
 
 type ProfileSettings = {
@@ -37,7 +37,6 @@ type BillingReport = {
   monthly: PeriodUsage;
 };
 
-const profileStorageKey = "fulcrum.billing-profile";
 const initialSettings: ProfileSettings = {
   daily_budget_usd: null,
   monthly_budget_usd: null,
@@ -87,12 +86,16 @@ function PeriodCard({ title, usage, timezone }: { title: string; usage: PeriodUs
 }
 
 export function BillingDashboard() {
+  const { request, workspace } = useWorkspaceApi();
+  const profileStorageKey = `fulcrum.billing-profile.${workspace.id}`;
+  const canManage = workspace.role === "owner" || workspace.role === "admin";
   const [profileId, setProfileId] = useState(() => window.localStorage.getItem(profileStorageKey));
   const [settings, setSettings] = useState(initialSettings);
   const [models, setModels] = useState<string[]>([]);
   const [report, setReport] = useState<BillingReport | null>(null);
   const [comparison, setComparison] = useState("");
   const [openId, setOpenId] = useState("");
+  const [profiles, setProfiles] = useState<Profile[]>([]);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -101,17 +104,20 @@ export function BillingDashboard() {
     const controller = new AbortController();
     const options = { signal: controller.signal };
     const profile = profileId ? request<Profile>(`/billing/profiles/${profileId}`, options) : Promise.resolve(null);
-    void Promise.all([request<string[]>("/billing/models", options), profile])
-      .then(([available, saved]) => {
+    void Promise.all([
+      request<string[]>("/billing/models", options), request<Profile[]>("/billing/profiles", options), profile,
+    ])
+      .then(([available, savedProfiles, saved]) => {
         if (controller.signal.aborted) return;
         setModels(available);
+        setProfiles(savedProfiles);
         if (saved) setSettings(saved);
       })
       .catch((problem: Error) => {
         if (!controller.signal.aborted) setError(problem.message);
       });
     return () => controller.abort();
-  }, [profileId]);
+  }, [profileId, request, refresh]);
 
   useEffect(() => {
     if (!profileId) return;
@@ -189,13 +195,16 @@ export function BillingDashboard() {
             <option value="">None</option>{modelOptions}
           </select>
         </label>
-        <button disabled={saving} type="submit">{profileId ? "Save settings" : "Create billing profile"}</button>
+        <button disabled={saving || !canManage} type="submit">{profileId ? "Save settings" : "Create billing profile"}</button>
       </form>
       <details className="profile-picker">
         <summary>Open another profile</summary>
         <form className="billing-toolbar" onSubmit={openProfile}>
-          <label>Existing profile ID
-            <input required value={openId} onChange={(event) => setOpenId(event.target.value)} />
+          <label>Billing profile
+            <select required value={openId} onChange={(event) => setOpenId(event.target.value)}>
+              <option value="">Select a profile</option>
+              {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.id}</option>)}
+            </select>
           </label>
           <button type="submit">Open profile</button>
         </form>

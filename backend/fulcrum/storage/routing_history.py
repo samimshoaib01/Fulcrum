@@ -7,7 +7,7 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, field_validator
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Index, Integer, MetaData, String, Table, inspect, select, tuple_
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Index, Integer, String, Table, inspect, select, tuple_, UniqueConstraint
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
@@ -19,6 +19,8 @@ from fulcrum.prompt_analysis import ComplexityLevel, TaskType
 from fulcrum.routing.learning import FeedbackCounts, LearningSnapshot
 
 from .experiment_tables import exposures
+
+from .workspace import LEGACY_WORKSPACE_ID, WorkspaceStore, workspace_column, workspace_metadata
 
 
 class Rating(StrEnum):
@@ -70,9 +72,9 @@ class FeedbackUnavailable(ValueError):
     """The request did not produce a rateable answer."""
 
 
-_metadata = MetaData()
 _history = Table(
-    "routing_request_history", _metadata,
+    "routing_request_history", workspace_metadata,
+    workspace_column(),
     Column("id", String(36), primary_key=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("status", String, nullable=False),
@@ -84,10 +86,12 @@ _history = Table(
     Column("attempts", JSON, nullable=False),
     Column("error", JSON),
     Column("feedback", String),
+    UniqueConstraint("workspace_id", "id"),
     CheckConstraint("feedback IS NULL OR feedback IN ('positive', 'negative')"),
 )
 _state = Table(
-    "routing_feedback_state", _metadata,
+    "routing_feedback_state", workspace_metadata,
+    workspace_column(primary_key=True),
     Column("model_id", String, primary_key=True),
     Column("provider_model", String, primary_key=True),
     Column("task", String, primary_key=True),
@@ -96,25 +100,25 @@ _state = Table(
     Column("negative", Integer, nullable=False),
     CheckConstraint("positive >= 0 AND negative >= 0"),
 )
-_state_by_task = Index("ix_routing_feedback_state_task", _state.c.task, _state.c.complexity)
+_state_by_task = Index("ix_routing_feedback_state_task", _state.c.workspace_id, _state.c.task, _state.c.complexity)
 _recent_served = Index(
-    "ix_routing_history_recent_served", _history.c.task, _history.c.complexity, _history.c.served_model_id,
+    "ix_routing_history_recent_served", _history.c.workspace_id, _history.c.task, _history.c.complexity, _history.c.served_model_id,
     _history.c.served_provider_model, _history.c.status, _history.c.created_at,
 )
-_history_order = Index("ix_routing_history_order", _history.c.created_at, _history.c.id)
+_history_order = Index("ix_routing_history_order", _history.c.workspace_id, _history.c.created_at, _history.c.id)
 
 
-class RoutingHistoryStore:
-    def __init__(self, engine: Engine) -> None:
-        self._engine = engine
-        self._initialized = False
+class RoutingHistoryStore(WorkspaceStore):
+    def __init__(self, engine: Engine, workspace_id: str | None = None) -> None:
+        super().__init__(engine, workspace_id or LEGACY_WORKSPACE_ID)
+        self._initialized = workspace_id is not None
         self._initialize_lock = Lock()
 
     def _initialize(self) -> None:
         with self._initialize_lock:
             if self._initialized:
                 return
-            with self._engine.begin() as connection:
+            with self._transaction() as connection:
                 for table in (_history, _state):
                     connection.execute(CreateTable(table, if_not_exists=True))
                 connection.execute(CreateIndex(_state_by_task, if_not_exists=True))
@@ -127,18 +131,20 @@ class RoutingHistoryStore:
     ) -> UUID:
         self._initialize()
         request_id = uuid4()
-        with self._engine.begin() as connection:
-            if assignment is not None:
-                exposure = assignment.exposure(request_id)
-                connection.execute(exposures.insert().values(
-                    request_id=str(request_id), experiment_id=str(exposure.experiment_id),
-                    subject_key=assignment.subject_key, arm_id=exposure.arm_id, grading_sampled=exposure.grading_sampled,
-                ))
-                routing = {**routing, "experiment": exposure.model_dump(mode="json")}
+        exposure = assignment.exposure(request_id) if assignment is not None else None
+        if exposure is not None:
+            routing = {**routing, "experiment": exposure.model_dump(mode="json")}
+        with self._transaction() as connection:
             connection.execute(_history.insert().values(
-                id=str(request_id), created_at=datetime.now(timezone.utc), status="pending",
-                task=task.value, complexity=complexity.value, routing=routing, attempts=[],
+                workspace_id=self._workspace_id, id=str(request_id), created_at=datetime.now(timezone.utc),
+                status="pending", task=task.value, complexity=complexity.value, routing=routing, attempts=[],
             ))
+            if assignment is not None and exposure is not None:
+                connection.execute(exposures.insert().values(
+                    workspace_id=self._workspace_id, request_id=str(request_id),
+                    experiment_id=str(exposure.experiment_id), subject_key=assignment.subject_key,
+                    arm_id=exposure.arm_id, grading_sampled=exposure.grading_sampled,
+                ))
         return request_id
 
     def finish(
@@ -146,29 +152,29 @@ class RoutingHistoryStore:
         error: dict[str, Any] | None, served_model_id: str | None, served_provider_model: str | None,
         *, experiment_latency_ms: int | None = None,
     ) -> None:
-        with self._engine.begin() as connection:
+        with self._transaction() as connection:
             entry = connection.execute(_history.update().where(
-                _history.c.id == str(request_id), _history.c.status == "pending",
+                self._scope(_history), _history.c.id == str(request_id), _history.c.status == "pending",
             ).values(
                 status=status, attempts=attempts, error=error,
                 served_model_id=served_model_id, served_provider_model=served_provider_model,
             ).returning(_history.c.task, _history.c.complexity)).first()
             if entry is not None and experiment_latency_ms is not None:
-                connection.execute(exposures.update().where(exposures.c.request_id == str(request_id)).values(
+                connection.execute(exposures.update().where(self._scope(exposures), exposures.c.request_id == str(request_id)).values(
                     elapsed_ms=experiment_latency_ms,
                 ))
             if entry is not None and served_model_id is not None and served_provider_model is not None:
                 insert = sqlite_insert if connection.dialect.name == "sqlite" else postgres_insert
                 connection.execute(insert(_state).values(
-                    model_id=served_model_id, provider_model=served_provider_model,
+                    workspace_id=self._workspace_id, model_id=served_model_id, provider_model=served_provider_model,
                     task=entry.task, complexity=entry.complexity, positive=0, negative=0,
                 ).on_conflict_do_nothing())
 
     def get(self, request_id: UUID) -> RequestHistory | None:
-        with self._engine.connect() as connection:
+        with self._transaction() as connection:
             if not self._initialized and not inspect(connection).has_table(_history.name):
                 return None
-            entry = connection.execute(select(_history).where(_history.c.id == str(request_id))).mappings().first()
+            entry = connection.execute(select(_history).where(self._scope(_history), _history.c.id == str(request_id))).mappings().first()
         if entry is None:
             return None
         return RequestHistory.model_validate(entry)
@@ -179,13 +185,13 @@ class RoutingHistoryStore:
         served_model_id: str | None = None,
     ) -> RequestPage:
         columns = _history.c
-        with self._engine.connect() as connection:
+        with self._transaction() as connection:
             exists = self._initialized or inspect(connection).has_table(_history.name)
             boundary = None
             if before is not None:
                 if exists:
                     boundary = connection.execute(select(columns.created_at, columns.id).where(
-                        columns.id == str(before),
+                        self._scope(_history), columns.id == str(before),
                     )).first()
                 if boundary is None:
                     raise UnknownHistoryCursor
@@ -196,7 +202,7 @@ class RoutingHistoryStore:
                            columns.complexity, columns.served_model_id, columns.feedback)
             filters = {columns.task: task, columns.complexity: complexity,
                        columns.status: status, columns.served_model_id: served_model_id}
-            query = query.where(*(column == value for column, value in filters.items() if value is not None))
+            query = query.where(self._scope(_history), *(column == value for column, value in filters.items() if value is not None))
             if boundary is not None:
                 query = query.where(tuple_(columns.created_at, columns.id) < tuple_(boundary.created_at, boundary.id))
             rows = connection.execute(query.order_by(columns.created_at.desc(), columns.id.desc()).limit(limit + 1))
@@ -204,14 +210,17 @@ class RoutingHistoryStore:
         return RequestPage(items=items[:limit], next_cursor=items[limit - 1].id if len(items) > limit else None)
 
     def has_history(self) -> bool:
-        return self._initialized or inspect(self._engine).has_table(_history.name)
+        with self._transaction() as connection:
+            if not inspect(connection).has_table(_history.name):
+                return False
+            return connection.scalar(select(_history.c.id).where(self._scope(_history)).limit(1)) is not None
 
     def recent_performance(
         self, model_id: str, provider_model: str, task: TaskType, level: ComplexityLevel,
     ) -> ModelMeasurements:
-        with self._engine.connect() as connection:
+        with self._transaction() as connection:
             rows = connection.scalars(select(_history.c.attempts).where(
-                _history.c.status == "completed", _history.c.served_model_id == model_id,
+                self._scope(_history), _history.c.status == "completed", _history.c.served_model_id == model_id,
                 _history.c.served_provider_model == provider_model,
                 _history.c.task == task.value, _history.c.complexity == level.value,
             ).order_by(_history.c.created_at.desc(), _history.c.id.desc()).limit(100))
@@ -240,11 +249,11 @@ class RoutingHistoryStore:
     def learning_snapshot(
         self, task: TaskType, levels: tuple[ComplexityLevel, ...]
     ) -> LearningSnapshot:
-        with self._engine.connect() as connection:
+        with self._transaction() as connection:
             if not self._initialized and not inspect(connection).has_table(_state.name):
                 return {}
             rows = connection.execute(select(_state).where(
-                _state.c.task == task.value, _state.c.complexity.in_([level.value for level in levels]),
+                self._scope(_state), _state.c.task == task.value, _state.c.complexity.in_([level.value for level in levels]),
             ))
             return {
                 (row.model_id, row.provider_model, ComplexityLevel(row.complexity)):
@@ -256,9 +265,9 @@ class RoutingHistoryStore:
         # Acquire a write lock before reading the old vote. SQLite serializes writers;
         # PostgreSQL locks this request row until both the vote and counters commit.
         self._initialize()
-        with self._engine.begin() as connection:
+        with self._transaction() as connection:
             entry = connection.execute(_history.update().where(
-                _history.c.id == str(request_id)
+                self._scope(_history), _history.c.id == str(request_id)
             ).values(feedback=_history.c.feedback).returning(
                 _history.c.status, _history.c.feedback, _history.c.served_model_id,
                 _history.c.served_provider_model, _history.c.task, _history.c.complexity,
@@ -274,10 +283,10 @@ class RoutingHistoryStore:
             positive = int(rating == Rating.POSITIVE) - int(old == Rating.POSITIVE)
             negative = int(rating == Rating.NEGATIVE) - int(old == Rating.NEGATIVE)
             connection.execute(_state.update().where(
-                _state.c.model_id == entry.served_model_id,
+                self._scope(_state), _state.c.model_id == entry.served_model_id,
                 _state.c.provider_model == entry.served_provider_model,
                 _state.c.task == entry.task,
                 _state.c.complexity == entry.complexity,
             ).values(positive=_state.c.positive + positive, negative=_state.c.negative + negative))
-            connection.execute(_history.update().where(_history.c.id == str(request_id)).values(feedback=rating))
+            connection.execute(_history.update().where(self._scope(_history), _history.c.id == str(request_id)).values(feedback=rating))
         return True

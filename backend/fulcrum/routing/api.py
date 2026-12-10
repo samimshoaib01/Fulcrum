@@ -5,13 +5,14 @@ from time import perf_counter
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import Depends, APIRouter, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from fulcrum.workspaces.api import require_admin, require_member
 from fulcrum.billing.api import RequestBudget, require_profile
 from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
 from fulcrum.experiments.api import assign_subject
@@ -97,9 +98,9 @@ def _get_rules(store: RoutingRuleStore, rule_set_id: UUID) -> SavedRuleSet:
     return saved
 
 
-@api.post("/rule-sets", status_code=201)
+@api.post("/rule-sets", status_code=201, dependencies=[Depends(require_admin)])
 def create_rule_set(body: RoutingRules, request: Request) -> SavedRuleSet:
-    store: RoutingRuleStore = request.app.state.routing_rule_store
+    store: RoutingRuleStore = request.state.workspace.routing_rule_store
     try:
         return store.create(body)
     except UnknownRuleModel as error:
@@ -110,7 +111,7 @@ def create_rule_set(body: RoutingRules, request: Request) -> SavedRuleSet:
 
 @api.get("/rule-sets")
 def list_rule_sets(request: Request) -> list[SavedRuleSet]:
-    store: RoutingRuleStore = request.app.state.routing_rule_store
+    store: RoutingRuleStore = request.state.workspace.routing_rule_store
     try:
         return store.list()
     except (SQLAlchemyError, ValidationError) as error:
@@ -119,12 +120,12 @@ def list_rule_sets(request: Request) -> list[SavedRuleSet]:
 
 @api.get("/rule-sets/{rule_set_id}")
 def get_rule_set(rule_set_id: UUID, request: Request) -> SavedRuleSet:
-    return _get_rules(request.app.state.routing_rule_store, rule_set_id)
+    return _get_rules(request.state.workspace.routing_rule_store, rule_set_id)
 
 
-@api.put("/rule-sets/{rule_set_id}")
+@api.put("/rule-sets/{rule_set_id}", dependencies=[Depends(require_admin)])
 def replace_rule_set(rule_set_id: UUID, body: RoutingRules, request: Request) -> SavedRuleSet:
-    store: RoutingRuleStore = request.app.state.routing_rule_store
+    store: RoutingRuleStore = request.state.workspace.routing_rule_store
     try:
         saved = store.replace(rule_set_id, body)
     except UnknownRuleModel as error:
@@ -147,10 +148,10 @@ def _plans(
     draft_rules: RoutingRules | None = None,
 ) -> list[RoutingPreview]:
     analyzer: PromptAnalyzer = request.app.state.prompt_analyzer
-    store: MeasuredPerformanceStore = request.app.state.performance_store
-    history: RoutingHistoryStore = request.app.state.routing_history_store
+    store: MeasuredPerformanceStore = request.state.workspace.performance_store
+    history: RoutingHistoryStore = request.state.workspace.routing_history_store
     rules = (
-        _get_rules(request.app.state.routing_rule_store, body.rule_set_id)
+        _get_rules(request.state.workspace.routing_rule_store, body.rule_set_id)
         if body.rule_set_id is not None else None
     )
     analysis = analyzer.analyze(body.prompt, attachments=body.attachments)
@@ -196,23 +197,23 @@ def _plans(
     ) for decision in decisions]
 
 
-@api.post("/preview")
+@api.post("/preview", dependencies=[Depends(require_member)])
 def preview(body: RoutingPreviewRequest, request: Request) -> RoutingPreview:
     return _plans(body, request, request.app.state.model_router, (body.preference,))[0]
 
 
-@api.post("/compare")
+@api.post("/compare", dependencies=[Depends(require_member)])
 def compare_routes(body: RoutingPreviewRequest, request: Request) -> list[RoutingPreview]:
     return _plans(body, request, request.app.state.generation_router, tuple(Preference))
 
 
-@api.post("/rule-sets/preview")
+@api.post("/rule-sets/preview", dependencies=[Depends(require_member)])
 def preview_rule_draft(body: DraftRulePreview, request: Request) -> RuleComparison:
     if body.rule_set_id is not None:
         raise HTTPException(422, "Provide draft rules without a saved rule set ID.")
     try:
         rules = RoutingRules(rules=body.rules)
-        request.app.state.routing_rule_store.validate_models(rules)
+        request.state.workspace.routing_rule_store.validate_models(rules)
     except (UnknownRuleModel, ValidationError) as error:
         raise HTTPException(422, str(error)) from error
     baseline, draft = _plans(
@@ -223,7 +224,7 @@ def preview_rule_draft(body: DraftRulePreview, request: Request) -> RuleComparis
 
 @api.get("/provider-health")
 def provider_health(request: Request) -> tuple[ProviderHealth, ...]:
-    executor: ModelExecutor = request.app.state.model_executor
+    executor: ModelExecutor = request.state.workspace.model_executor
     return executor.provider_health()
 
 
@@ -233,7 +234,7 @@ def download_history(
     complexity: ComplexityLevel | None = None, status: RequestStatus | None = None,
     served_model_id: Annotated[str | None, Query(max_length=200)] = None,
 ) -> StreamingResponse:
-    store: RoutingHistoryStore = request.app.state.routing_history_store
+    store: RoutingHistoryStore = request.state.workspace.routing_history_store
     filters = {"task": task, "complexity": complexity, "status": status, "served_model_id": served_model_id}
     try:
         first = store.list_requests(limit=100, **filters)
@@ -242,13 +243,13 @@ def download_history(
     return StreamingResponse(
         export_history(store, first, format, filters),
         media_type="text/csv; charset=utf-8" if format == "csv" else "application/json",
-        headers={"Content-Disposition": f'attachment; filename="fulcrum-requests.{format}"'},
+        headers={"Content-Disposition": f'attachment; filename="fulcrum-requests.{format}"', "Cache-Control": "no-store"},
     )
 
 
 @api.get("/requests/{request_id}")
 def request_history(request_id: UUID, request: Request) -> RequestHistory:
-    store: RoutingHistoryStore = request.app.state.routing_history_store
+    store: RoutingHistoryStore = request.state.workspace.routing_history_store
     try:
         history = store.get(request_id)
     except SQLAlchemyError as error:
@@ -264,7 +265,7 @@ def list_requests(
     before: UUID | None = None, task: TaskType | None = None, complexity: ComplexityLevel | None = None,
     status: RequestStatus | None = None, served_model_id: Annotated[str | None, Query(max_length=200)] = None,
 ) -> RequestPage:
-    store: RoutingHistoryStore = request.app.state.routing_history_store
+    store: RoutingHistoryStore = request.state.workspace.routing_history_store
     try:
         return store.list_requests(limit=limit, before=before, task=task, complexity=complexity,
                                    status=status, served_model_id=served_model_id)
@@ -274,9 +275,9 @@ def list_requests(
         raise HTTPException(status_code=503, detail="Routing history is unavailable.") from error
 
 
-@api.put("/requests/{request_id}/feedback")
+@api.put("/requests/{request_id}/feedback", dependencies=[Depends(require_member)])
 def update_feedback(request_id: UUID, body: FeedbackUpdate, request: Request) -> FeedbackUpdate:
-    store: RoutingHistoryStore = request.app.state.routing_history_store
+    store: RoutingHistoryStore = request.state.workspace.routing_history_store
     try:
         updated = store.set_feedback(request_id, body.rating)
     except FeedbackUnavailable as error:
@@ -293,16 +294,16 @@ def update_feedback(request_id: UUID, body: FeedbackUpdate, request: Request) ->
     502: {"model": GenerationResponse, "description": "Generation failed"},
     503: {"model": GenerationResponse, "description": "Provider circuit is temporarily open"},
     504: {"model": GenerationResponse, "description": "Generation timed out"},
-})
+}, dependencies=[Depends(require_member)])
 async def generate(body: GenerationBody, request: Request, response: Response) -> GenerationResponse:
     started = perf_counter()
-    billing = request.app.state.billing_store
+    billing = request.state.workspace.billing_store
     if body.billing_profile_id is not None:
         await run_in_threadpool(require_profile, billing, body.billing_profile_id)
     assignment = None
     if body.experiment_id is not None and body.experiment_subject_id is not None:
         assignment = await run_in_threadpool(
-            assign_subject, request.app.state.experiment_store, body.experiment_id, body.experiment_subject_id,
+            assign_subject, request.state.workspace.experiment_store, body.experiment_id, body.experiment_subject_id,
         )
     if assignment is not None and assignment.arm.preference is not None:
         body = body.model_copy(update={"preference": assignment.arm.preference})
@@ -311,7 +312,7 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
         _plans, body, request, request.app.state.generation_router, (body.preference,), exploration, assignment,
     )
     plan = plans[0]
-    history: RoutingHistoryStore = request.app.state.routing_history_store
+    history: RoutingHistoryStore = request.state.workspace.routing_history_store
     snapshot = plan.model_dump(mode="json")
     if body.billing_profile_id is not None:
         snapshot["billing_profile_id"] = str(body.billing_profile_id)
@@ -325,9 +326,9 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Routing history is unavailable. Generation did not start.") from error
 
-    updates = request.app.state.overview_updates
+    updates = request.state.workspace.overview_updates
     updates.notify()
-    executor: ModelExecutor = request.app.state.model_executor
+    executor: ModelExecutor = request.state.workspace.model_executor
     budget = None
     if body.billing_profile_id is not None:
         budget = RequestBudget(billing, body.billing_profile_id, request_id, plan.decision.required_capabilities)

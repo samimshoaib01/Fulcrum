@@ -8,7 +8,6 @@ from sqlalchemy import (
     Float,
     Index,
     Integer,
-    MetaData,
     String,
     Table,
     inspect,
@@ -22,16 +21,18 @@ from fulcrum.prompt_analysis import ComplexityLevel, TaskType
 
 from .routing_history import RoutingHistoryStore
 
+from .workspace import LEGACY_WORKSPACE_ID, WorkspaceStore, workspace_column, workspace_metadata
+
 
 class PerformanceMetric(StrEnum):
     P95_LATENCY_MS = "p95_latency_ms"
     QUALITY = "quality"
 
 
-_metadata = MetaData()
 _measurements = Table(
     "model_performance_measurements",
-    _metadata,
+    workspace_metadata,
+    workspace_column(),
     Column("id", Integer, primary_key=True),
     Column("model_id", String, nullable=False),
     Column("provider_model", String, nullable=False),
@@ -48,6 +49,7 @@ _measurements = Table(
 )
 Index(
     "ix_model_performance_lookup",
+    _measurements.c.workspace_id,
     _measurements.c.model_id,
     _measurements.c.provider_model,
     _measurements.c.task,
@@ -57,16 +59,16 @@ Index(
 )
 
 
-class MeasuredPerformanceStore:
+class MeasuredPerformanceStore(WorkspaceStore):
     """Store reported benchmark or telemetry summaries separately from the catalog."""
 
-    def __init__(self, engine: Engine, catalog: ModelCatalog) -> None:
-        self._engine = engine
+    def __init__(self, engine: Engine, catalog: ModelCatalog, workspace_id: str = LEGACY_WORKSPACE_ID) -> None:
+        super().__init__(engine, workspace_id)
         self._catalog = catalog
 
     def initialize(self) -> None:
         # Call during setup, before using the store.
-        _metadata.create_all(self._engine)
+        _measurements.create(self._engine, checkfirst=True)
 
     def is_initialized(self) -> bool:
         return inspect(self._engine).has_table(_measurements.name)
@@ -74,7 +76,11 @@ class MeasuredPerformanceStore:
     def lookup(
         self, history: RoutingHistoryStore,
     ) -> Callable[[str, TaskType, ComplexityLevel], ModelMeasurements] | None:
-        have_reports, have_history = self.is_initialized(), history.has_history()
+        with self._transaction() as connection:
+            have_reports = inspect(connection).has_table(_measurements.name) and connection.scalar(
+                select(_measurements.c.id).where(self._scope(_measurements)).limit(1),
+            ) is not None
+        have_history = history.has_history()
         if not have_history:
             return self.latest if have_reports else None
 
@@ -108,8 +114,9 @@ class MeasuredPerformanceStore:
         if metric == PerformanceMetric.P95_LATENCY_MS and value <= 0:
             raise ValueError("Latency must be positive")
 
-        with self._engine.begin() as connection:
+        with self._transaction() as connection:
             connection.execute(_measurements.insert(), {
+                "workspace_id": self._workspace_id,
                 "model_id": model_id,
                 "provider_model": model.provider_model,
                 "task": task.value,
@@ -125,14 +132,14 @@ class MeasuredPerformanceStore:
         model = self._catalog.get(model_id)
         columns = _measurements.c
         lookup = select(columns.value, columns.sample_count).where(
-            columns.model_id == model_id,
+            self._scope(_measurements), columns.model_id == model_id,
             columns.provider_model == model.provider_model,
             columns.task == task.value,
             columns.complexity == complexity.value,
         ).order_by(columns.id.desc()).limit(1)
 
         readings = {}
-        with self._engine.connect() as connection:
+        with self._transaction() as connection:
             for metric in PerformanceMetric:
                 row = connection.execute(lookup.where(columns.metric == metric.value)).first()
                 readings[metric] = MeasuredValue(*row) if row is not None else None

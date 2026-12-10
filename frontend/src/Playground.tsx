@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { request } from "./api";
+import { useWorkspaceApi } from "./workspaceApi";
 import { RoutingTrace } from "./RoutingTrace";
 import { label, money, preferences, type Generation, type Plan, type Preference } from "./routingTypes";
 
@@ -14,6 +14,7 @@ function isGeneration(value: unknown): value is Generation {
 }
 
 export function Playground({ initialRuleSetId = "" }: { initialRuleSetId?: string }) {
+  const { request } = useWorkspaceApi();
   const [prompt, setPrompt] = useState("");
   const [preference, setPreference] = useState<Preference>("balanced");
   const [maxTokens, setMaxTokens] = useState("512");

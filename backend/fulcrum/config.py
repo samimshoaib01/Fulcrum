@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "sqlite:///./fulcrum.db"
+    session_secure_cookie: bool = True
     model_catalog_path: Path | None = None
     routing_available_providers: frozenset[str] = frozenset({"mock"})
     routing_exploration_rate: float = Field(default=0.05, ge=0, le=1, allow_inf_nan=False)

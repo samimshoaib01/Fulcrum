@@ -1,5 +1,5 @@
 import { useEffect, useState, type ChangeEvent } from "react";
-import { request } from "./api";
+import { useWorkspaceApi } from "./workspaceApi";
 import { ExportButtons } from "./exports";
 import { count, money, pct, stamp } from "./routingTypes";
 
@@ -30,6 +30,8 @@ function costDelta(metrics: Metrics, baseline?: Metrics) {
 }
 
 export function BenchmarksPage() {
+  const { request, workspace } = useWorkspaceApi();
+  const canManage = workspace.role === "owner" || workspace.role === "admin";
   const [runs, setRuns] = useState<BenchmarkRun[]>([]);
   const [selected, setSelected] = useState("");
   const [run, setRun] = useState<SavedBenchmark | null>(null);
@@ -114,9 +116,9 @@ export function BenchmarksPage() {
     <section className="trace-panel">
       <div className="trace-panel-header"><div><h2>Benchmark runs</h2><p>Import a JSON report from the Fulcrum evaluation CLI.</p></div></div>
       <div className="request-filters">
-        <label className="request-field">Benchmark report<input type="file" accept=".json,application/json" disabled={importing}
+        <label className="request-field">Benchmark report<input type="file" accept=".json,application/json" disabled={importing || !canManage}
           onChange={(event) => void importReport(event)} /></label>
-        {runs.length > 0 && <label className="request-field">Saved run<select value={selected} disabled={importing}
+        {runs.length > 0 && <label className="request-field">Saved run<select value={selected} disabled={importing || !canManage}
           onChange={(event) => { setRun(null); setSelected(event.target.value); }}>
           {runs.map((item) => <option key={item.id} value={item.id}>{benchmarkNames[item.benchmark]} · {item.execution} · {stamp(item.created_at)}</option>)}
         </select></label>}

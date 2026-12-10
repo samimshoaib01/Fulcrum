@@ -1,7 +1,7 @@
 import os
 
 import pytest
-from fastapi.testclient import TestClient
+from workspace_client import TestClient
 
 from fulcrum.config import Settings
 from fulcrum.main import create_app
@@ -35,7 +35,7 @@ def test_mock_generation_returns_the_route_and_usage(settings):
     assert execution["result"]["finish_reason"] == "length"
     assert execution["result"]["usage"]["output_tokens"] == 2
     assert execution["attempts"][0]["estimated_cost_usd"] == "0"
-    assert "/routing/generate" in schema["paths"]
+    assert "/workspaces/{workspace_id}/routing/generate" in schema["paths"]
 
 
 def test_generation_filters_catalog_capability_when_adapter_does_not_support_it(settings):

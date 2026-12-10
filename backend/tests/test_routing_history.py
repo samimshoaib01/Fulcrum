@@ -3,7 +3,7 @@ from random import Random
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
+from workspace_client import TestClient
 from sqlalchemy.exc import OperationalError
 
 from fulcrum.config import Settings
@@ -146,7 +146,7 @@ def test_missing_or_unanswered_requests_cannot_affect_learning(settings):
         assert client.put(f"{path}/feedback", json={"rating": "unknown"}).status_code == 422
 
 
-def test_unavailable_history_prevents_dispatch(settings, tmp_path, monkeypatch):
+def test_unavailable_history_prevents_dispatch(settings, monkeypatch):
     class UnexpectedProvider:
         capabilities = frozenset()
 
@@ -154,8 +154,11 @@ def test_unavailable_history_prevents_dispatch(settings, tmp_path, monkeypatch):
             pytest.fail("A request that cannot be saved should never dispatch")
 
     monkeypatch.setattr("fulcrum.main.make_providers", lambda *_: {Provider.MOCK: UnexpectedProvider()})
-    disabled_db = settings.model_copy(update={"database_url": f"sqlite:///{tmp_path / 'missing' / 'test.db'}"})
-    with TestClient(create_app(disabled_db)) as client:
+    def unavailable(*args, **kwargs):
+        raise OperationalError("insert", {}, RuntimeError("database unavailable"))
+
+    monkeypatch.setattr(RoutingHistoryStore, "begin", unavailable)
+    with TestClient(create_app(settings)) as client:
         response = client.post("/routing/generate", json={"prompt": _PROMPT})
 
     assert response.status_code == 503

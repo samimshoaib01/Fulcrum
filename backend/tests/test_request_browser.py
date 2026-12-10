@@ -2,7 +2,9 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
+from workspace_client import TestClient
+
+from fulcrum.storage.workspace import LEGACY_WORKSPACE_ID
 
 from fulcrum.config import Settings
 from fulcrum.main import create_app
@@ -33,7 +35,7 @@ def test_history_pages_are_stable_for_identical_timestamps(app, monkeypatch):
 
     monkeypatch.setattr("fulcrum.storage.routing_history.datetime", SameTime)
     with TestClient(app) as client:
-        store: RoutingHistoryStore = app.state.routing_history_store
+        store: RoutingHistoryStore = app.state.workspace_services(LEGACY_WORKSPACE_ID).routing_history_store
         ids = [str(store.begin(TaskType.CODING, ComplexityLevel.MEDIUM, {})) for _ in range(5)]
         ordered = sorted(ids, reverse=True)
         first = client.get("/routing/requests?limit=2").raise_for_status().json()
@@ -49,7 +51,7 @@ def test_history_pages_are_stable_for_identical_timestamps(app, monkeypatch):
 
 def test_history_combines_filters_and_exposes_only_the_summary(app):
     with TestClient(app) as client:
-        store: RoutingHistoryStore = app.state.routing_history_store
+        store: RoutingHistoryStore = app.state.workspace_services(LEGACY_WORKSPACE_ID).routing_history_store
         completed = store.begin(TaskType.FACTUAL, ComplexityLevel.EASY, {"private_test_marker": "omitted"})
         store.finish(completed, "completed", [{"usage": {"output_tokens": 4}}], None, "mock:fast", "mock-fast")
         pending = store.begin(TaskType.FACTUAL, ComplexityLevel.EASY, {})

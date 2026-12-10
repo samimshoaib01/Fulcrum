@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { request } from "./api";
+import { useWorkspaceApi } from "./workspaceApi";
 import { ExportButtons } from "./exports";
 import type { Catalog } from "./ModelsPage";
 import { RoutingTrace } from "./RoutingTrace";
@@ -65,6 +65,8 @@ function RuleEditor({ rule, index, length, models, change, move, remove }: {
 }
 
 export function RulesPage() {
+  const { request, workspace } = useWorkspaceApi();
+  const canManage = workspace.role === "owner" || workspace.role === "admin";
   const [saved, setSaved] = useState<RuleSet[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [selected, setSelected] = useState("");
@@ -171,7 +173,7 @@ export function RulesPage() {
               id: `rule-${Date.now().toString(36)}-${counter.current++}`, when: { task_type: null, complexity: null },
               action: actionDraft("prefer_model", models[0] ?? ""),
             }])}>Add rule</button>
-            <button className="request-button primary" type="submit">Save rule set</button>
+            <button className="request-button primary" type="submit" disabled={!canManage}>Save rule set</button>
             <span className="request-note" role="status">{message}</span>
           </div>
         </fieldset>
@@ -186,7 +188,7 @@ export function RulesPage() {
           onChange={(event) => { setPreference(event.target.value as Preference); setPreview(null); }}>
           {preferences.map((mode) => <option key={mode} value={mode}>{label(mode)}</option>)}</select></label>
       </div>
-      <button className="request-button secondary" type="button" disabled={working || !prompt.trim()}
+      <button className="request-button secondary" type="button" disabled={working || !prompt.trim() || workspace.role === "viewer"}
         onClick={() => void testDraft()}>Compare with draft</button>
       {preview && <div className="rules-comparison">
         <div><small>Without rules</small><strong>{preview.baseline.decision.selected_model_id ?? label(preview.baseline.decision.status)}</strong></div>

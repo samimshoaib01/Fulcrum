@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import anyio
 import pytest
-from fastapi.testclient import TestClient
+from workspace_client import TestClient
 
 from fulcrum.billing.types import BillingSettings
 from fulcrum.config import Settings

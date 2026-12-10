@@ -1,5 +1,5 @@
 import pytest
-from fastapi.testclient import TestClient
+from workspace_client import TestClient
 
 from fulcrum.config import Settings
 from fulcrum.main import create_app
@@ -101,8 +101,13 @@ def test_preview_can_rank_using_sqlite_measurements(settings):
     }
 
 
-def test_preview_uses_catalog_estimates_when_database_is_unavailable(settings, tmp_path):
-    settings = settings.model_copy(update={"database_url": f"sqlite:///{tmp_path / 'missing' / 'routing.db'}"})
+def test_preview_uses_catalog_estimates_when_measurements_are_unavailable(settings, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    def unavailable(*args):
+        raise OperationalError("select", {}, RuntimeError("database unavailable"))
+
+    monkeypatch.setattr(MeasuredPerformanceStore, "lookup", unavailable)
     with TestClient(create_app(settings)) as client:
         response = client.post("/routing/preview", json={"prompt": "What is the capital of France?"})
 
@@ -142,7 +147,7 @@ def test_preview_explains_eligible_pool_normalization(settings):
     assert selected["scores"]["easy"]["speed"] == 0.5
     rejected = next(item for item in decision["candidates"] if item["model_id"] == "mock:reasoning")
     assert rejected["reasons"][0]["code"] == "quality_unknown"
-    assert "post" in schema.json()["paths"]["/routing/preview"]
+    assert "post" in schema.json()["paths"]["/workspaces/{workspace_id}/routing/preview"]
 
 
 def test_preview_reads_served_attempt_latency_and_usage_from_existing_history(settings):
@@ -257,8 +262,15 @@ def test_unknown_rule_set_returns_404_without_routing(settings):
     assert "decision" not in response.json()
 
 
-def test_rule_database_failure_returns_503_without_ignoring_requested_rules(settings, tmp_path):
-    settings = settings.model_copy(update={"database_url": f"sqlite:///{tmp_path / 'missing' / 'routing.db'}"})
+def test_rule_database_failure_returns_503_without_ignoring_requested_rules(settings, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from fulcrum.storage.routing_rules import RoutingRuleStore
+
+    def unavailable(*args):
+        raise OperationalError("select", {}, RuntimeError("database unavailable"))
+
+    monkeypatch.setattr(RoutingRuleStore, "create", unavailable)
+    monkeypatch.setattr(RoutingRuleStore, "get", unavailable)
     with TestClient(create_app(settings)) as client:
         assert client.post("/routing/rule-sets", json={"rules": [_FORCE_CODING]}).status_code == 503
         response = client.post("/routing/preview", json={

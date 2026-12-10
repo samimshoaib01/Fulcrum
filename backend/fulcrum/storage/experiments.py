@@ -19,6 +19,8 @@ from fulcrum.prompt_analysis import ComplexityLevel, TaskType
 from .experiment_tables import assignments, by_experiment, experiments, exposures
 from .routing_history import _history
 
+from .workspace import LEGACY_WORKSPACE_ID, WorkspaceStore
+
 
 STRATEGY_VERSION = "median-ratio-v1"
 
@@ -50,18 +52,18 @@ def _observation(row: Row) -> Observation:
     )
 
 
-class ExperimentStore:
-    def __init__(self, engine: Engine, model_ids: frozenset[str]) -> None:
-        self._engine = engine
+class ExperimentStore(WorkspaceStore):
+    def __init__(self, engine: Engine, model_ids: frozenset[str], workspace_id: str | None = None) -> None:
+        super().__init__(engine, workspace_id or LEGACY_WORKSPACE_ID)
         self._model_ids = model_ids
-        self._initialized = False
+        self._initialized = workspace_id is not None
         self._initializing = Lock()
 
     def initialize(self) -> None:
         with self._initializing:
             if self._initialized:
                 return
-            with self._engine.begin() as connection:
+            with self._transaction() as connection:
                 for table in (experiments, assignments, exposures):
                     connection.execute(CreateTable(table, if_not_exists=True))
                 connection.execute(CreateIndex(by_experiment, if_not_exists=True))
@@ -75,38 +77,37 @@ class ExperimentStore:
             if arm.fixed_model_id is not None and arm.fixed_model_id not in self._model_ids:
                 raise ValueError(f"Fixed model is unavailable: {arm.fixed_model_id}")
         self.initialize()
-        with self._engine.begin() as connection:
+        with self._transaction() as connection:
             row = connection.execute(experiments.insert().values(
-                id=str(uuid4()), settings=settings.model_dump(mode="json"), strategy_version=STRATEGY_VERSION,
+                workspace_id=self._workspace_id, id=str(uuid4()), settings=settings.model_dump(mode="json"), strategy_version=STRATEGY_VERSION,
                 salt=token_hex(16), created_at=datetime.now(timezone.utc),
             ).returning(experiments)).one()
         return _experiment(row)
 
     def list(self) -> list[Experiment]:
         self.initialize()
-        with self._engine.connect() as connection:
+        with self._transaction() as connection:
             return [_experiment(row) for row in connection.execute(
-                select(experiments).order_by(experiments.c.created_at.desc())
+                select(experiments).where(self._scope(experiments)).order_by(experiments.c.created_at.desc())
             )]
 
-    @staticmethod
-    def _find(connection: Connection, experiment_id: UUID) -> Row:
-        row = connection.execute(select(experiments).where(experiments.c.id == str(experiment_id))).first()
+    def _find(self, connection: Connection, experiment_id: UUID) -> Row:
+        row = connection.execute(select(experiments).where(self._scope(experiments), experiments.c.id == str(experiment_id))).first()
         if row is None:
             raise ExperimentMissing
         return row
 
     def stop(self, experiment_id: UUID) -> Experiment:
         self.initialize()
-        with self._engine.begin() as connection:
+        with self._transaction() as connection:
             connection.execute(experiments.update().where(
-                experiments.c.id == str(experiment_id), experiments.c.stopped_at.is_(None),
+                self._scope(experiments), experiments.c.id == str(experiment_id), experiments.c.stopped_at.is_(None),
             ).values(stopped_at=datetime.now(timezone.utc)))
             return _experiment(self._find(connection, experiment_id))
 
     def assign(self, experiment_id: UUID, subject_id: UUID) -> Assignment | None:
         self.initialize()
-        with self._engine.begin() as connection:
+        with self._transaction() as connection:
             row = self._find(connection, experiment_id)
             if row.stopped_at is not None or row.strategy_version != STRATEGY_VERSION:
                 return None
@@ -114,7 +115,7 @@ class ExperimentStore:
             key = bytes.fromhex(row.salt)
             subject_key = digest(key, subject_id.bytes, "sha256").hex()
             arm_id = connection.scalar(select(assignments.c.arm_id).where(
-                assignments.c.experiment_id == str(experiment_id), assignments.c.subject_key == subject_key,
+                self._scope(assignments), assignments.c.experiment_id == str(experiment_id), assignments.c.subject_key == subject_key,
             ))
             if arm_id is None:
                 bucket = percent_bucket(digest(key, b"assignment" + subject_id.bytes, "sha256"))
@@ -125,7 +126,7 @@ class ExperimentStore:
                     bucket -= arm.allocation
                 insert = sqlite_insert if connection.dialect.name == "sqlite" else postgres_insert
                 connection.execute(insert(assignments).values(
-                    experiment_id=str(experiment_id), subject_key=subject_key, arm_id=arm_id,
+                    workspace_id=self._workspace_id, experiment_id=str(experiment_id), subject_key=subject_key, arm_id=arm_id,
                 ).on_conflict_do_nothing())
             assigned = next(arm for arm in experiment.arms if arm.id == arm_id)
         return Assignment(experiment_id, assigned, subject_key, experiment.grading_sample_percent)
@@ -136,7 +137,7 @@ class ExperimentStore:
     ) -> ExperimentReport:
         self.initialize()
         grouped = defaultdict(list)
-        with self._engine.connect() as connection:
+        with self._transaction() as connection:
             experiment = _experiment(self._find(connection, experiment_id))
             if inspect(connection).has_table(_history.name):
                 query = select(
@@ -144,7 +145,7 @@ class ExperimentStore:
                     exposures.c.grading_sampled, exposures.c.grade, _history.c.status,
                     _history.c.attempts, _history.c.feedback,
                 ).select_from(exposures.join(_history, exposures.c.request_id == _history.c.id)).where(
-                    exposures.c.experiment_id == str(experiment_id),
+                    self._scope(exposures), self._scope(_history), exposures.c.experiment_id == str(experiment_id),
                 )
                 if task is not None:
                     query = query.where(_history.c.task == task.value)
@@ -159,12 +160,12 @@ class ExperimentStore:
 
     def grade(self, experiment_id: UUID, request_id: UUID, grade: bool | None) -> None:
         self.initialize()
-        with self._engine.begin() as connection:
-            criteria = (exposures.c.request_id == str(request_id), exposures.c.experiment_id == str(experiment_id))
+        with self._transaction() as connection:
+            criteria = (self._scope(exposures), exposures.c.request_id == str(request_id), exposures.c.experiment_id == str(experiment_id))
             sampled = connection.execute(select(exposures.c.grading_sampled).where(*criteria)).first()
             if sampled is None:
                 raise ExperimentMissing
-            status = connection.scalar(select(_history.c.status).where(_history.c.id == str(request_id)))
+            status = connection.scalar(select(_history.c.status).where(self._scope(_history), _history.c.id == str(request_id)))
             if not sampled.grading_sampled or status != "completed":
                 raise GradeUnavailable("A grade requires a sampled request that produced an answer.")
             connection.execute(exposures.update().where(*criteria).values(grade=grade))

@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { request } from "./api";
+import { useWorkspaceApi } from "./workspaceApi";
 import { ExportButtons } from "./exports";
 import { RoutingTrace, Status } from "./RoutingTrace";
 import { label, levels, stamp, statuses, tasks, type History, type HistoryPage, type Plan, type Rating } from "./routingTypes";
 
 function RequestDetail({ id }: { id: string }) {
+  const { request, workspace } = useWorkspaceApi();
   const [item, setItem] = useState<History | null>(null);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -52,7 +53,7 @@ function RequestDetail({ id }: { id: string }) {
       {item ? <>
         <RoutingTrace plan={plan} execution={{ status: item.status, served_model_id: item.served_model_id,
           attempts: item.attempts, error: item.error }} />
-        {item.status === "completed" && <section className="trace-panel request-feedback">
+        {item.status === "completed" && workspace.role !== "viewer" && <section className="trace-panel request-feedback">
           <h3>Was the answer helpful?</h3>
           <div className="request-actions">
             <button type="button" className="request-button secondary" aria-pressed={item.feedback === "positive"}
@@ -79,6 +80,7 @@ function Filter({ title, value, options, change }: {
 }
 
 export function RequestsPage({ id }: { id?: string }) {
+  const { request, url } = useWorkspaceApi();
   const [filters, setFilters] = useState({ task: "", complexity: "", status: "", served_model_id: "" });
   const [cursors, setCursors] = useState<string[]>([]);
   const [page, setPage] = useState<HistoryPage | null>(null);
@@ -124,7 +126,7 @@ export function RequestsPage({ id }: { id?: string }) {
           <div className="request-actions">
             {(["csv", "json"] as const).map((format) => <a className="request-button secondary" key={format}
               aria-label={`Export filtered requests as ${format.toUpperCase()}`}
-              href={`/routing/requests/export?format=${format}&${exportQuery}`} download>{format.toUpperCase()}</a>)}
+              href={url(`/routing/requests/export?format=${format}&${exportQuery}`)} download>{format.toUpperCase()}</a>)}
             <button className="request-button secondary" type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
           </div>
         </div>

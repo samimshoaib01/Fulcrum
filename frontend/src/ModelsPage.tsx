@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { request } from "./api";
+import { useWorkspaceApi } from "./workspaceApi";
 import { ExportButtons } from "./exports";
 import { ProviderTopology } from "./OverviewDashboard";
 import { providerState, type ProviderNode } from "./overviewTypes";
@@ -19,6 +19,7 @@ const capabilities = ["vision", "audio_input", "file_input", "web_search", "tool
 const evidence = (reading: Evidence) => label(reading.source) + (reading.sample_count ? ` · ${reading.sample_count} samples` : "");
 
 export function ModelsPage() {
+  const { request } = useWorkspaceApi();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [task, setTask] = useState("factual");
   const [level, setLevel] = useState("easy");

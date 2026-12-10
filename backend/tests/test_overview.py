@@ -3,7 +3,9 @@ import json
 from datetime import datetime, timezone
 
 import pytest
-from fastapi.testclient import TestClient
+from workspace_client import TestClient
+
+from fulcrum.storage.workspace import LEGACY_WORKSPACE_ID
 
 from fulcrum.config import Settings
 from fulcrum.main import create_app
@@ -39,7 +41,7 @@ def test_traffic_buckets_track_outcomes_and_real_served_models(app, monkeypatch)
 
     monkeypatch.setattr("fulcrum.storage.routing_history.datetime", Clock)
     with TestClient(app):
-        history = app.state.routing_history_store
+        history = app.state.workspace_services(LEGACY_WORKSPACE_ID).routing_history_store
 
         def add(time, status, model=None):
             Clock.value = datetime.fromisoformat(f"2026-05-18T{time}+00:00")
@@ -55,7 +57,7 @@ def test_traffic_buckets_track_outcomes_and_real_served_models(app, monkeypatch)
         add("10:02:00", "pending")
         add("10:04:00", "completed", "future")
         now = datetime(2026, 5, 18, 10, 2, 30, tzinfo=timezone.utc)
-        traffic = app.state.overview_store.traffic("1h", now=now)
+        traffic = app.state.workspace_services(LEGACY_WORKSPACE_ID).overview_store.traffic("1h", now=now)
         assert len(traffic.buckets) == 12
         assert traffic.buckets[0].starts_at.minute == 5
         assert traffic.buckets[1].unserved == 1
@@ -73,9 +75,9 @@ def _payload(frame, name):
 def test_sse_reinitializes_and_replaces_pending_requests_with_final_status(app):
     async def simulate():
         state = app.state
-        history = state.routing_history_store
+        history = state.workspace_services(LEGACY_WORKSPACE_ID).routing_history_store
         generator = _events(
-            history, state.overview_store, state.model_catalog, state.model_executor, state.overview_updates, "1h",
+            history, state.workspace_services(LEGACY_WORKSPACE_ID).overview_store, state.model_catalog, state.workspace_services(LEGACY_WORKSPACE_ID).model_executor, state.workspace_services(LEGACY_WORKSPACE_ID).overview_updates, "1h",
         )
         try:
             assert (await anext(generator)).startswith("retry:")
@@ -89,11 +91,11 @@ def test_sse_reinitializes_and_replaces_pending_requests_with_final_status(app):
             assert len(_payload(await anext(generator), "traffic")["buckets"]) == 12
 
             request = history.begin(TaskType.FACTUAL, ComplexityLevel.EASY, {"test_marker": "private"})
-            state.overview_updates.notify()
+            state.workspace_services(LEGACY_WORKSPACE_ID).overview_updates.notify()
             pending = _payload(await asyncio.wait_for(anext(generator), 1.5), "snapshot")
             assert [row["status"] for row in pending["recent_requests"]] == ["pending"]
             history.finish(request, "completed", [], None, "mock:fast", "mock-fast")
-            state.overview_updates.notify()
+            state.workspace_services(LEGACY_WORKSPACE_ID).overview_updates.notify()
             finished = _payload(await asyncio.wait_for(anext(generator), 1.5), "snapshot")
             assert len(finished["recent_requests"]) == 1
             item = finished["recent_requests"][0]
@@ -104,7 +106,7 @@ def test_sse_reinitializes_and_replaces_pending_requests_with_final_status(app):
             await generator.aclose()
 
         restored = _events(
-            history, state.overview_store, state.model_catalog, state.model_executor, state.overview_updates, "1h",
+            history, state.workspace_services(LEGACY_WORKSPACE_ID).overview_store, state.model_catalog, state.workspace_services(LEGACY_WORKSPACE_ID).model_executor, state.workspace_services(LEGACY_WORKSPACE_ID).overview_updates, "1h",
         )
         try:
             await anext(restored)

@@ -1,10 +1,11 @@
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.exc import SQLAlchemyError
 
 from fulcrum.prompt_analysis import ComplexityLevel, TaskType
 from fulcrum.storage.experiments import ExperimentMissing, ExperimentStore, GradeUnavailable
+from fulcrum.workspaces.api import require_admin
 
 from .types import Assignment, Experiment, ExperimentReport, ExperimentSettings, Grade
 
@@ -28,30 +29,30 @@ def assign_subject(store: ExperimentStore, experiment_id: UUID, subject_id: UUID
 @api.get("")
 def list_experiments(request: Request) -> list[Experiment]:
     try:
-        return request.app.state.experiment_store.list()
+        return request.state.workspace.experiment_store.list()
     except SQLAlchemyError as error:
         raise _unavailable(error) from error
 
 
 @api.get("/models")
 def list_models(request: Request) -> list[str]:
-    return request.app.state.experiment_store.models()
+    return request.state.workspace.experiment_store.models()
 
 
-@api.post("", status_code=201)
+@api.post("", status_code=201, dependencies=[Depends(require_admin)])
 def create_experiment(body: ExperimentSettings, request: Request) -> Experiment:
     try:
-        return request.app.state.experiment_store.create(body)
+        return request.state.workspace.experiment_store.create(body)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     except SQLAlchemyError as error:
         raise _unavailable(error) from error
 
 
-@api.put("/{experiment_id}/stop")
+@api.put("/{experiment_id}/stop", dependencies=[Depends(require_admin)])
 def stop_experiment(experiment_id: UUID, request: Request) -> Experiment:
     try:
-        return request.app.state.experiment_store.stop(experiment_id)
+        return request.state.workspace.experiment_store.stop(experiment_id)
     except (SQLAlchemyError, ExperimentMissing) as error:
         raise _unavailable(error) from error
 
@@ -62,15 +63,15 @@ def experiment_results(
     complexity: ComplexityLevel | None = None, max_p95_latency_ms: int | None = Query(default=None, ge=1),
 ) -> ExperimentReport:
     try:
-        return request.app.state.experiment_store.report(experiment_id, task, complexity, max_p95_latency_ms)
+        return request.state.workspace.experiment_store.report(experiment_id, task, complexity, max_p95_latency_ms)
     except (SQLAlchemyError, ExperimentMissing) as error:
         raise _unavailable(error) from error
 
 
-@api.put("/{experiment_id}/requests/{request_id}/grade")
+@api.put("/{experiment_id}/requests/{request_id}/grade", dependencies=[Depends(require_admin)])
 def grade_request(experiment_id: UUID, request_id: UUID, body: Grade, request: Request) -> Grade:
     try:
-        request.app.state.experiment_store.grade(experiment_id, request_id, body.passed)
+        request.state.workspace.experiment_store.grade(experiment_id, request_id, body.passed)
         return body
     except GradeUnavailable as error:
         raise HTTPException(409, str(error)) from error

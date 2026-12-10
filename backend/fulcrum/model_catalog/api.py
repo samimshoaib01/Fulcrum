@@ -34,8 +34,9 @@ class CatalogView(BaseModel):
 def models(request: Request, task: TaskType = TaskType.FACTUAL,
            complexity: ComplexityLevel = ComplexityLevel.EASY) -> CatalogView:
     state = request.app.state
+    workspace = request.state.workspace
     catalog = state.model_catalog
-    providers = provider_nodes(catalog, state.model_executor)
+    providers = provider_nodes(catalog, workspace.model_executor)
     adapters = state.provider_capabilities
 
     def entries(lookup=None, feedback=None):
@@ -58,8 +59,8 @@ def models(request: Request, task: TaskType = TaskType.FACTUAL,
         return result
 
     try:
-        lookup = state.performance_store.lookup(state.routing_history_store)
-        feedback = state.routing_history_store.learning_snapshot(task, (complexity,))
+        lookup = workspace.performance_store.lookup(workspace.routing_history_store)
+        feedback = workspace.routing_history_store.learning_snapshot(task, (complexity,))
         return CatalogView(models=entries(lookup, feedback), providers=providers, measurements_available=lookup is not None)
     except SQLAlchemyError:
         return CatalogView(models=entries(), providers=providers, measurements_available=False)

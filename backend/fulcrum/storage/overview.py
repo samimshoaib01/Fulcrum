@@ -7,13 +7,15 @@ from fulcrum.overview.types import ModelTraffic, TrafficBucket, TrafficHistory, 
 
 from .routing_history import _history
 
+from .workspace import LEGACY_WORKSPACE_ID, WorkspaceStore
+
 
 _WINDOWS: dict[TrafficRange, tuple[int, int]] = {"1h": (300, 12), "24h": (3600, 24), "7d": (86400, 7)}
 
 
-class OverviewStore:
-    def __init__(self, engine: Engine) -> None:
-        self._engine = engine
+class OverviewStore(WorkspaceStore):
+    def __init__(self, engine: Engine, workspace_id: str = LEGACY_WORKSPACE_ID) -> None:
+        super().__init__(engine, workspace_id)
 
     def traffic(self, period: TrafficRange, *, now: datetime | None = None) -> TrafficHistory:
         now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -26,13 +28,13 @@ class OverviewStore:
         lowest = next(iter(bins.values())).starts_at
         columns = _history.c
         models = []
-        with self._engine.connect() as connection:
+        with self._transaction() as connection:
             if inspect(connection).has_table(_history.name):
                 epoch = (func.strftime("%s", func.substr(columns.created_at, 1, 19)) if connection.dialect.name == "sqlite"
                          else func.floor(extract("epoch", columns.created_at)))
                 timestamp = cast(epoch, BigInteger)
                 bucket = (timestamp - timestamp % seconds).label("bucket")
-                time_filter = (columns.created_at >= lowest, columns.created_at <= now)
+                time_filter = (self._scope(_history), columns.created_at >= lowest, columns.created_at <= now)
                 counts = connection.execute(select(bucket, columns.status, func.count()).where(
                     *time_filter,
                 ).group_by(bucket, columns.status))

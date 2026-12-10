@@ -1,0 +1,9 @@
+.workspace-access { max-width: 32rem; margin: 4rem auto; padding: 1.5rem; }
+.workspace-access-form { display: grid; gap: .75rem; margin: .75rem 0; }
+.workspace-access-form label, .workspace-selector label { display: grid; gap: .25rem; font-size: .85rem; }
+.workspace-access-form button { justify-self: start; }
+.workspace-selector { display: grid; gap: .5rem; margin: .75rem; }
+.workspace-selector select { min-width: 0; width: 100%; }
+.workspace-member-panel { max-width: 44rem; padding: 1.25rem; }
+.workspace-member-list { list-style: none; padding: 0; }
+.workspace-member-list li { display: flex; justify-content: space-between; align-items: center; gap: .75rem; padding: .5rem 0; }
