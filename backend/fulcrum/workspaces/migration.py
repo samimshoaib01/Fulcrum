@@ -4,6 +4,7 @@ from sqlalchemy.engine import Connection, Engine
 from fulcrum.storage import benchmarks, billing, experiments, model_performance, routing_rules
 from fulcrum.storage.workspace import LEGACY_WORKSPACE_ID, workspace_metadata
 
+from .keys import keys
 from .store import metadata, workspaces
 
 
@@ -46,13 +47,17 @@ def _migrate_workspace_tables(connection: Connection) -> None:
             "FROM model_performance_measurements HAVING max(id) IS NOT NULL"
         ))
         for table in tables:
-            connection.execute(text(f"ALTER TABLE {table.name} ENABLE ROW LEVEL SECURITY"))
-            connection.execute(text(f"ALTER TABLE {table.name} FORCE ROW LEVEL SECURITY"))
-            connection.execute(text(
-                f"CREATE POLICY fulcrum_workspace ON {table.name} "
-                "USING (workspace_id = current_setting('fulcrum.workspace_id', true)) "
-                "WITH CHECK (workspace_id = current_setting('fulcrum.workspace_id', true))"
-            ))
+            _enable_workspace_policy(connection, table)
+
+
+def _enable_workspace_policy(connection: Connection, table: Table) -> None:
+    connection.execute(text(f"ALTER TABLE {table.name} ENABLE ROW LEVEL SECURITY"))
+    connection.execute(text(f"ALTER TABLE {table.name} FORCE ROW LEVEL SECURITY"))
+    connection.execute(text(
+        f"CREATE POLICY fulcrum_workspace ON {table.name} "
+        "USING (workspace_id = current_setting('fulcrum.workspace_id', true)) "
+        "WITH CHECK (workspace_id = current_setting('fulcrum.workspace_id', true))"
+    ))
 
 
 def migrate(engine: Engine) -> None:
@@ -63,9 +68,14 @@ def migrate(engine: Engine) -> None:
         else:
             connection.execute(text("SELECT pg_advisory_xact_lock(670857435)"))
         _revisions.create(connection, checkfirst=True)
-        if connection.scalar(select(_revisions.c.version).where(_revisions.c.version == 1)):
-            return
-        metadata.create_all(connection)
-        connection.execute(insert(workspaces).values(id=LEGACY_WORKSPACE_ID, name="Default workspace"))
-        _migrate_workspace_tables(connection)
-        connection.execute(insert(_revisions).values(version=1))
+        applied = set(connection.scalars(select(_revisions.c.version)))
+        if 1 not in applied:
+            metadata.create_all(connection, tables=[table for table in metadata.sorted_tables if table is not keys])
+            connection.execute(insert(workspaces).values(id=LEGACY_WORKSPACE_ID, name="Default workspace"))
+            _migrate_workspace_tables(connection)
+            connection.execute(insert(_revisions).values(version=1))
+        if 2 not in applied:
+            keys.create(connection)
+            if connection.dialect.name == "postgresql":
+                _enable_workspace_policy(connection, keys)
+            connection.execute(insert(_revisions).values(version=2))

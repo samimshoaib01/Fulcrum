@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
-from fulcrum.workspaces.api import require_admin, require_member
+from fulcrum.workspaces.api import require_admin, require_generation, require_member
 from fulcrum.billing.api import RequestBudget, require_profile
 from fulcrum.execution import ExecutionResult, ModelExecutor, ProviderHealth
 from fulcrum.experiments.api import assign_subject
@@ -34,6 +34,7 @@ from .types import Preference, RoutingDecision, RoutingOptions
 
 
 api = APIRouter(prefix="/routing", tags=["routing"])
+generation_api = APIRouter(prefix="/routing", tags=["routing"])
 logger = logging.getLogger(__name__)
 
 
@@ -289,12 +290,12 @@ def update_feedback(request_id: UUID, body: FeedbackUpdate, request: Request) ->
     return body
 
 
-@api.post("/generate", responses={
-    429: {"model": GenerationResponse, "description": "Daily or monthly budget would be exceeded"},
+@generation_api.post("/generate", responses={
+    429: {"description": "A request, token, or spending limit was reached"},
     502: {"model": GenerationResponse, "description": "Generation failed"},
     503: {"model": GenerationResponse, "description": "Provider circuit is temporarily open"},
     504: {"model": GenerationResponse, "description": "Generation timed out"},
-}, dependencies=[Depends(require_member)])
+}, dependencies=[Depends(require_generation)])
 async def generate(body: GenerationBody, request: Request, response: Response) -> GenerationResponse:
     started = perf_counter()
     billing = request.state.workspace.billing_store
@@ -332,7 +333,9 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
     budget = None
     if body.billing_profile_id is not None:
         budget = RequestBudget(billing, body.billing_profile_id, request_id, plan.decision.required_capabilities)
-    execution = await executor.generate(plan.decision, (Message("user", body.prompt),), budget=budget)
+    execution = await executor.generate(
+        plan.decision, (Message("user", body.prompt),), budget=budget, token_quota=request.state.quota,
+    )
     experiment_duration = round((perf_counter() - started) * 1000) if assignment is not None else None
     served = next((item for item in plan.decision.candidates if item.model_id == execution.served_model_id), None)
     history_saved = True
@@ -355,9 +358,12 @@ async def generate(body: GenerationBody, request: Request, response: Response) -
         status_by_error = {
             ErrorKind.CIRCUIT_OPEN: 503, ErrorKind.TIMEOUT: 504,
             ErrorKind.PROFILE_BUDGET_EXHAUSTED: 429, ErrorKind.BILLING_UNAVAILABLE: 503,
+            ErrorKind.TOKEN_LIMIT_EXCEEDED: 429, ErrorKind.RATE_LIMITER_UNAVAILABLE: 503,
         }
         kind = execution.error.kind if execution.error is not None else None
         response.status_code = status_by_error.get(kind, 502)
+        if kind == ErrorKind.TOKEN_LIMIT_EXCEEDED and execution.error.retry_after_seconds is not None:
+            response.headers["Retry-After"] = str(int(execution.error.retry_after_seconds))
     return GenerationResponse(
         request_id=request_id, history_saved=history_saved, routing=plan, execution=execution,
         billing_profile_id=body.billing_profile_id,

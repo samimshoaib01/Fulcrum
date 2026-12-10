@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -7,6 +7,8 @@ from fulcrum.overview.types import ProviderNode
 from fulcrum.prompt_analysis import ComplexityLevel, TaskType
 from fulcrum.routing.learning import FeedbackCounts, quality_belief
 from fulcrum.routing.types import RoutingPolicy
+
+from fulcrum.workspaces.api import require_models_read
 
 from .catalog import ModelPerformance, ModelSpec
 
@@ -30,7 +32,7 @@ class CatalogView(BaseModel):
     measurements_available: bool
 
 
-@api.get("")
+@api.get("", dependencies=[Depends(require_models_read)])
 def models(request: Request, task: TaskType = TaskType.FACTUAL,
            complexity: ComplexityLevel = ComplexityLevel.EASY) -> CatalogView:
     state = request.app.state

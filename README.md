@@ -63,9 +63,35 @@ Provision additional accounts with `python -m fulcrum.workspaces create-user USE
 Every workspace API route has the prefix `/workspaces/{workspace_id}`, including the shorter route examples below. Authenticate by posting a username and password as JSON to `/auth/login`, then send the session cookie on each request. Send the `X-Fulcrum-Request: 1` header for writes, including sign-in. Use `GET /auth/workspaces` to find workspace IDs.
 
 
+## Workspace API keys
+
+Run `python -m fulcrum.workspaces migrate` before starting this version. Workspace owners and admins can issue, rotate, and revoke keys under **API keys**. Fulcrum returns the secret only when a key is created or rotated and stores its SHA-256 digest. Rotation immediately replaces the secret and preserves the key ID and its current quota usage.
+
+Grant `generate` for `POST /routing/generate` and `models:read` for `GET /models`. Send the key as a bearer credential on the selected workspace URL.
+
+```bash
+curl "$FULCRUM_WORKSPACE_URL/routing/generate" \
+  -H "Authorization: Bearer $FULCRUM_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"What is the capital of France?","max_output_tokens":64}'
+```
+
+## Redis rate limits
+
+Set `FULCRUM_REDIS_URL=redis://127.0.0.1:6379/0` to enable rate limits. Point all backend workers at the same Redis database and use the same `FULCRUM_RATE_LIMIT_NAMESPACE`. Use a distinct namespace for each deployment sharing a Redis database. With the URL unset, local development runs with rate limiting disabled.
+
+| Limit | Environment setting | Default per minute |
+| --- | --- | ---: |
+| Workspace requests | `FULCRUM_WORKSPACE_REQUESTS_PER_MINUTE` | 120 |
+| Requests per signed-in user or API key in a workspace | `FULCRUM_CALLER_REQUESTS_PER_MINUTE` | 30 |
+| Workspace tokens | `FULCRUM_WORKSPACE_TOKENS_PER_MINUTE` | 120,000 |
+| Tokens per signed-in user or API key in a workspace | `FULCRUM_CALLER_TOKENS_PER_MINUTE` | 30,000 |
+
+Redis enforces both scopes atomically using fixed one-minute windows. Fulcrum counts one request at the workspace API and reserves estimated input plus maximum output before each generation attempt, including retries and fallbacks. It settles the reservation against reported usage when available and keeps the estimate when usage is unknown. An exceeded limit returns `429` with `Retry-After` when another window can admit the request. With Redis configured, an outage returns `503` for rate-limited traffic. Membership and API key management stay available so owners can revoke access during an outage.
+
 ## Run checks
 
-From `backend/` with the virtual environment active, run `python -m pytest`. To include the row-level security test, install the PostgreSQL extra and set `FULCRUM_TEST_POSTGRES_URL` to a test database. Its role needs permission to create a test schema and must be subject to row-level security. From `frontend/` after installing dependencies, run `npm test` and `npm run build`.
+From `backend/` with the virtual environment active, run `python -m pytest`. Set `FULCRUM_TEST_REDIS_URL` to include the Redis integration tests. To include the row-level security test, install the PostgreSQL extra and set `FULCRUM_TEST_POSTGRES_URL` to a test database. Its role needs permission to create a test schema and must be subject to row-level security. From `frontend/` after installing dependencies, run `npm test` and `npm run build`.
 
 ## Try the prompt analyzer
 

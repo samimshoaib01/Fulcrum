@@ -7,3 +7,5 @@
 .workspace-member-panel { max-width: 44rem; padding: 1.25rem; }
 .workspace-member-list { list-style: none; padding: 0; }
 .workspace-member-list li { display: flex; justify-content: space-between; align-items: center; gap: .75rem; padding: .5rem 0; }
+
+.workspace-access-form .key-scope { display: flex; align-items: center; gap: .45rem; padding: .25rem 0; }

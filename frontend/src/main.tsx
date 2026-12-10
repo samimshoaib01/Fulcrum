@@ -10,6 +10,7 @@ import { ModelsPage } from "./ModelsPage";
 import { RulesPage } from "./RulesPage";
 import { BenchmarksPage } from "./BenchmarksPage";
 import { request } from "./api";
+import { ApiKeysPage } from "./ApiKeysPage";
 import { CreateWorkspace, Members, WorkspaceAccess } from "./WorkspaceAccess";
 import { WorkspaceContext, type Workspace } from "./workspaceApi";
 import "./styles.css";
@@ -27,6 +28,7 @@ const pages = [
   { id: "billing", label: "Spend & budgets", icon: "◈" },
   { id: "experiments", label: "Experiments", icon: "◇" },
   { id: "benchmarks", label: "Benchmarks", icon: "▥" },
+  { id: "api-keys", label: "API keys", icon: "⚿" },
   { id: "members", label: "Members", icon: "◌" },
 ] as const;
 
@@ -95,7 +97,8 @@ function Dashboard({ workspaces, update, signOut }: {
   </section>;
 
   const visiblePages = pages.filter((page) => (page.id !== "members" || workspace.role === "owner")
-    && (page.id !== "playground" || workspace.role !== "viewer"));
+    && (page.id !== "playground" || workspace.role !== "viewer")
+    && (page.id !== "api-keys" || workspace.role === "owner" || workspace.role === "admin"));
 
   return (
     <div className="workspace">
@@ -140,6 +143,7 @@ function Dashboard({ workspaces, update, signOut }: {
           {route.page.id === "experiments" && <ExperimentDashboard />}
           {route.page.id === "benchmarks" && <BenchmarksPage />}
           {route.page.id === "members" && <Members />}
+          {route.page.id === "api-keys" && <ApiKeysPage />}
           </>}
         </main>
         </WorkspaceContext.Provider>

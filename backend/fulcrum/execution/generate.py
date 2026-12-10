@@ -24,6 +24,7 @@ from fulcrum.routing import RoutingDecision
 
 from .budget import AttemptBudget, BudgetLimit, BudgetUnavailable
 from .health import PROVIDER_FAILURES, ProviderCircuitBreaker, ProviderHealth
+from .limits import AttemptTokenQuota, RateLimitExceeded, RateLimiterUnavailable
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,18 @@ def _estimated_cost(model: ModelSpec, usage: TokenUsage | None) -> Decimal | Non
     if usage is None or usage.input_tokens is None or usage.output_tokens is None:
         return None
     return model.estimate_token_cost(usage.input_tokens, usage.output_tokens)
+
+
+async def _settle_tokens(
+    quota: AttemptTokenQuota | None, window: int | None, estimate: int, usage: TokenUsage | None,
+) -> None:
+    if quota is None or window is None or usage is None:
+        return
+    actual = usage.total_tokens
+    if actual is None and usage.input_tokens is not None and usage.output_tokens is not None:
+        actual = usage.input_tokens + usage.output_tokens
+    if actual is not None:
+        await quota.settle(window, estimate, actual)
 
 
 def _total_cost(attempts: list[GenerationAttempt]) -> Decimal | None:
@@ -105,7 +118,8 @@ class ModelExecutor:
         return self._circuits.snapshot()
 
     async def generate(
-        self, decision: RoutingDecision, messages: tuple[Message, ...], *, budget: AttemptBudget | None = None,
+        self, decision: RoutingDecision, messages: tuple[Message, ...], *,
+        budget: AttemptBudget | None = None, token_quota: AttemptTokenQuota | None = None,
     ) -> ExecutionResult:
         if decision.status != "selected":
             return ExecutionResult(status=decision.status)
@@ -116,6 +130,7 @@ class ModelExecutor:
         required = frozenset(decision.required_capabilities)
         estimates = {candidate.model_id: candidate.reserved_cost_usd for candidate in decision.candidates}
         billing_inputs = max(decision.input_tokens, sum(estimate_text_tokens(message.content) for message in messages))
+        token_estimate = billing_inputs + decision.max_output_tokens
         attempts: list[GenerationAttempt] = []
         failed_providers: set[Provider] = set()
         failure = None
@@ -146,6 +161,7 @@ class ModelExecutor:
                 attempted, result = await self._attempt(
                     model_id, model, provider, request, number, backoff,
                     budget=budget, estimate=billing_estimate, deadline=deadline,
+                    token_quota=token_quota, token_estimate=token_estimate,
                 )
                 attempts.append(attempted)
                 if result is not None:
@@ -156,7 +172,9 @@ class ModelExecutor:
 
                 failure = attempted.error
                 assert failure is not None
-                if failure.kind == ErrorKind.BILLING_UNAVAILABLE:
+                if failure.kind in {
+                    ErrorKind.BILLING_UNAVAILABLE, ErrorKind.TOKEN_LIMIT_EXCEEDED, ErrorKind.RATE_LIMITER_UNAVAILABLE,
+                }:
                     return _failed(attempts, failure)
                 if attempted.status == "skipped":
                     break
@@ -221,6 +239,8 @@ class ModelExecutor:
         budget: AttemptBudget | None,
         estimate: Decimal,
         deadline: float,
+        token_quota: AttemptTokenQuota | None,
+        token_estimate: int,
     ) -> tuple[GenerationAttempt, GenerationResult | None]:
         permit, retry_after = self._circuits.acquire(model.provider)
         if permit is None:
@@ -231,6 +251,7 @@ class ModelExecutor:
             ), None
 
         reservation_id = None
+        token_window = None
         try:
             if budget is not None:
                 try:
@@ -250,11 +271,28 @@ class ModelExecutor:
                         error=ProviderError(ErrorKind.PROFILE_BUDGET_EXHAUSTED).details,
                         attempt_number=number, backoff_seconds=backoff, budget_limits=reservation.blocked_by,
                     ), None
+            if token_quota is not None:
+                try:
+                    token_window = await token_quota.reserve(token_estimate)
+                except (RateLimitExceeded, RateLimiterUnavailable) as error:
+                    self._circuits.abandon(permit)
+                    if budget is not None and reservation_id is not None:
+                        await budget.settle(reservation_id, Decimal(0), None, "skipped")
+                    failure = (
+                        ProviderError(ErrorKind.TOKEN_LIMIT_EXCEEDED, retry_after_seconds=error.retry_after)
+                        if isinstance(error, RateLimitExceeded) else ProviderError(ErrorKind.RATE_LIMITER_UNAVAILABLE)
+                    )
+                    return GenerationAttempt(
+                        model_id, model.provider, "skipped", 0,
+                        error=failure.details, attempt_number=number, backoff_seconds=backoff,
+                    ), None
             started = monotonic()
             seconds_left = deadline - started
             if seconds_left <= 0:
                 if budget is not None and reservation_id is not None:
                     await budget.settle(reservation_id, Decimal(0), None, "skipped")
+                if token_quota is not None and token_window is not None:
+                    await token_quota.settle(token_window, token_estimate, 0)
                 self._circuits.abandon(permit)
                 return GenerationAttempt(
                     model_id, model.provider, "skipped", 0,
@@ -270,6 +308,7 @@ class ModelExecutor:
             self._circuits.complete(permit, error.details)
             elapsed_ms = round((monotonic() - started) * 1000)
             cost = _estimated_cost(model, error.usage)
+            await _settle_tokens(token_quota, token_window, token_estimate, error.usage)
             if budget is not None and reservation_id is not None:
                 amount = Decimal(0) if cost is None and estimate == 0 else cost
                 await budget.settle(reservation_id, amount, error.usage, "failed")
@@ -285,6 +324,7 @@ class ModelExecutor:
         self._circuits.complete(permit, None)
         elapsed_ms = round((monotonic() - started) * 1000)
         cost = _estimated_cost(model, result.usage)
+        await _settle_tokens(token_quota, token_window, token_estimate, result.usage)
         if budget is not None and reservation_id is not None:
             amount = Decimal(0) if cost is None and estimate == 0 else cost
             await budget.settle(reservation_id, amount, result.usage, "completed")

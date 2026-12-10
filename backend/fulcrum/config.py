@@ -13,6 +13,12 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./fulcrum.db"
     session_secure_cookie: bool = True
+    redis_url: SecretStr | None = None
+    rate_limit_namespace: str = Field(default="fulcrum:quota", pattern=r"^[a-zA-Z0-9:_-]{1,100}$")
+    workspace_requests_per_minute: int = Field(default=120, ge=1, le=1_000_000_000)
+    caller_requests_per_minute: int = Field(default=30, ge=1, le=1_000_000_000)
+    workspace_tokens_per_minute: int = Field(default=120_000, ge=1, le=1_000_000_000)
+    caller_tokens_per_minute: int = Field(default=30_000, ge=1, le=1_000_000_000)
     model_catalog_path: Path | None = None
     routing_available_providers: frozenset[str] = frozenset({"mock"})
     routing_exploration_rate: float = Field(default=0.05, ge=0, le=1, allow_inf_nan=False)

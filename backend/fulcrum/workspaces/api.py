@@ -4,12 +4,16 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StringConstraints
 
+from fulcrum.execution.limits import RateLimitExceeded, RateLimiterUnavailable
+
+from .keys import IssuedKey, KeyConflict, KeyScope, KeyStore, KeySummary
 from .store import AccessStore, LoginBusy, MembershipRole, Role, SESSION_AGE, Workspace
 
 
 COOKIE = "fulcrum_session"
 api = APIRouter(prefix="/auth", tags=["authentication"])
 members_api = APIRouter(prefix="/members", tags=["workspace members"])
+keys_api = APIRouter(prefix="/api-keys", tags=["workspace API keys"])
 
 
 class Credentials(BaseModel):
@@ -44,21 +48,70 @@ def _user(request: Request) -> str:
 
 
 def workspace_access(request: Request, workspace_id: UUID) -> None:
+    workspace = str(workspace_id)
+    request.state.workspace_id = workspace
+    request.state.api_key = None
+    authorization = request.headers.get("Authorization")
+    if authorization is not None:
+        scheme, _, secret = authorization.partition(" ")
+        key = _keys(request).authenticate(secret) if scheme.lower() == "bearer" else None
+        if key is None:
+            raise HTTPException(401, "Invalid workspace API key.", headers={"WWW-Authenticate": "Bearer"})
+        request.state.api_key = key
+        request.state.role = None
+        request.state.caller = f"key:{key.id}"
+        return
+
     _check_csrf(request)
     user_id = _user(request)
-    workspace = str(workspace_id)
     role = _access(request).role(user_id, workspace)
     if role is None:
         raise HTTPException(404, "Workspace was not found.")
     request.state.role = role
     request.state.user_id = user_id
-    request.state.workspace_id = workspace
+    request.state.caller = f"user:{user_id}"
 
 
 async def bind_stores(request: Request, response: Response, _: Annotated[None, Depends(workspace_access)]) -> None:
     response.headers["Cache-Control"] = "no-store"
     request.state.workspace = request.app.state.workspace_services(request.state.workspace_id)
-    request.state.session_token = request.cookies[COOKIE]
+    request.state.session_token = request.cookies.get(COOKIE)
+    limiter = request.app.state.rate_limiter
+    request.state.quota = limiter.for_caller(request.state.workspace_id, request.state.caller) if limiter else None
+
+
+async def charge_request(request: Request, _: Annotated[None, Depends(bind_stores)]) -> None:
+    if request.state.quota is None:
+        return
+    try:
+        await request.state.quota.request()
+    except RateLimitExceeded as error:
+        headers = {"Retry-After": str(error.retry_after)} if error.retry_after is not None else None
+        raise HTTPException(429, "Workspace or caller request rate limit exceeded.", headers=headers) from error
+    except RateLimiterUnavailable as error:
+        raise HTTPException(503, "Rate limiting is temporarily unavailable.") from error
+
+
+def require_session(request: Request, _: Annotated[None, Depends(workspace_access)]) -> None:
+    if request.state.api_key is not None:
+        raise HTTPException(403, "This endpoint requires a user session.")
+
+
+def _require_scope(request: Request, scope: KeyScope) -> None:
+    key = request.state.api_key
+    if key is not None and scope not in key.scopes:
+        raise HTTPException(403, "This API key lacks the required scope.")
+
+
+def require_generation(request: Request, _: Annotated[None, Depends(workspace_access)]) -> None:
+    if request.state.api_key is None:
+        _require_role(request, Role.OWNER, Role.ADMIN, Role.MEMBER)
+    else:
+        _require_scope(request, KeyScope.GENERATE)
+
+
+def require_models_read(request: Request, _: Annotated[None, Depends(workspace_access)]) -> None:
+    _require_scope(request, KeyScope.MODELS_READ)
 
 
 def _require_role(request: Request, *roles: Role) -> None:
@@ -129,3 +182,43 @@ def list_members(request: Request) -> list[dict]:
 def set_member(body: MemberUpdate, request: Request) -> None:
     if not _access(request).set_member(request.state.workspace_id, request.state.user_id, body.username, body.role):
         raise HTTPException(404, "Eligible workspace member was not found.")
+
+
+class KeyCreate(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    scopes: frozenset[KeyScope] = Field(min_length=1)
+
+
+class KeyRotation(BaseModel):
+    version: int = Field(ge=1, strict=True)
+
+
+def _keys(request: Request) -> KeyStore:
+    return KeyStore(request.app.state.database_engine, request.state.workspace_id)
+
+
+@keys_api.get("", dependencies=[Depends(require_admin)])
+def list_keys(request: Request) -> list[KeySummary]:
+    return _keys(request).list()
+
+
+@keys_api.post("", status_code=201, dependencies=[Depends(require_admin)])
+def create_key(body: KeyCreate, request: Request) -> IssuedKey:
+    return _keys(request).create(body.name, body.scopes)
+
+
+@keys_api.post("/{key_id}/rotate", dependencies=[Depends(require_admin)])
+def rotate_key(key_id: UUID, body: KeyRotation, request: Request) -> IssuedKey:
+    try:
+        result = _keys(request).rotate(key_id, body.version)
+    except KeyConflict as error:
+        raise HTTPException(409, "The API key changed. Refresh the list before retrying.") from error
+    if result is None:
+        raise HTTPException(404, "API key was not found.")
+    return result
+
+
+@keys_api.delete("/{key_id}", status_code=204, dependencies=[Depends(require_admin)])
+def revoke_key(key_id: UUID, request: Request) -> None:
+    if not _keys(request).revoke(key_id):
+        raise HTTPException(404, "API key was not found.")

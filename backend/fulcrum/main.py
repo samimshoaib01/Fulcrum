@@ -5,6 +5,9 @@ from functools import lru_cache
 import httpx2
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
+from redis.asyncio import Redis
+from redis.backoff import NoBackoff
+from redis.asyncio.retry import Retry
 from sqlalchemy.exc import SQLAlchemyError
 
 from fulcrum.billing.api import api as billing_api
@@ -17,8 +20,9 @@ from fulcrum.model_catalog.api import api as models_api
 from fulcrum.overview.api import OverviewUpdates, api as overview_api
 from fulcrum.prompt_analysis import create_prompt_analyzer
 from fulcrum.providers.registry import make_providers
+from fulcrum.rate_limits import RateLimits, RedisRateLimiter
 from fulcrum.routing import ModelRouter
-from fulcrum.routing.api import api as routing_api
+from fulcrum.routing.api import api as routing_api, generation_api
 from fulcrum.routing.learning import ThompsonExploration
 from fulcrum.storage.billing import BillingStore
 from fulcrum.storage.benchmarks import BenchmarkStore
@@ -28,7 +32,9 @@ from fulcrum.storage.model_performance import MeasuredPerformanceStore
 from fulcrum.storage.overview import OverviewStore
 from fulcrum.storage.routing_history import RoutingHistoryStore
 from fulcrum.storage.routing_rules import RoutingRuleStore
-from fulcrum.workspaces.api import api as auth_api, bind_stores, members_api
+from fulcrum.workspaces.api import (
+    api as auth_api, bind_stores, charge_request, keys_api, members_api, require_session,
+)
 from fulcrum.workspaces.store import AccessStore
 
 
@@ -53,7 +59,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.database_engine = engine
         app.state.access_store = AccessStore(engine)
         app.state.session_secure_cookie = active_settings.session_secure_cookie
+        redis = None
+        app.state.rate_limiter = None
         try:
+            if active_settings.redis_url is not None:
+                redis = Redis.from_url(
+                    active_settings.redis_url.get_secret_value(), socket_connect_timeout=1, socket_timeout=1,
+                    retry=Retry(NoBackoff(), 0),
+                )
+                app.state.rate_limiter = RedisRateLimiter(redis, RateLimits(
+                    active_settings.workspace_requests_per_minute, active_settings.caller_requests_per_minute,
+                    active_settings.workspace_tokens_per_minute, active_settings.caller_tokens_per_minute,
+                ), active_settings.rate_limit_namespace)
             catalog = load_model_catalog(settings=active_settings)
             app.state.model_catalog = catalog
             providers = {Provider(name) for name in active_settings.routing_available_providers}
@@ -103,13 +120,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     app.state.prompt_analyzer = analyzer
                     yield
         finally:
+            if redis is not None:
+                await redis.aclose()
             engine.dispose()
 
     app = FastAPI(title="Fulcrum", lifespan=lifespan)
     app.include_router(auth_api)
     workspace_api = APIRouter(prefix="/workspaces/{workspace_id}", dependencies=[Depends(bind_stores)])
-    for api in (routing_api, billing_api, experiments_api, overview_api, models_api, benchmarks_api, members_api):
-        workspace_api.include_router(api)
+    operations = APIRouter(dependencies=[Depends(charge_request)])
+    for api in (routing_api, billing_api, experiments_api, overview_api, benchmarks_api):
+        operations.include_router(api, dependencies=[Depends(require_session)])
+    operations.include_router(generation_api)
+    operations.include_router(models_api)
+    workspace_api.include_router(operations)
+    workspace_api.include_router(members_api)
+    workspace_api.include_router(keys_api)
     app.include_router(workspace_api)
 
     @app.exception_handler(SQLAlchemyError)
