@@ -76,7 +76,7 @@ Export any benchmark or request data you want from the dashboard. Use the Postgr
 
 ## Public live demo
 
-The Railway image enables **Try live demo** on the login page. Each evaluator
+The Railway image enables **Try demo** on the login page. Each evaluator
 owns a separate workspace for two hours, with a sample member for testing
 role changes. The workspace starts empty. Existing workspaces and their
 request history, benchmarks, and experiments stay private. Signing out

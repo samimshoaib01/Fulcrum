@@ -1,0 +1,2433 @@
+{
+  "baseline_commit": "73142c8",
+  "endpoint": "POST /workspaces/{workspace_id}/routing/generate",
+  "environment": "Local macOS arm64, Redis 8.12.2, SQLite",
+  "method": "Simultaneous HTTP burst; one request per client; shared temporary SQLite and Redis for the two-process runs; fresh workspace and API key per burst; five API keys in the workspace-cap case; one warm-up burst per scenario omitted.",
+  "mock_delay_ms": 100,
+  "provider_rpm_tpm_overrides": false,
+  "after_max_generation_requests_per_process": 64,
+  "after_max_shared_attempts_per_provider": 32,
+  "total_after_status_counts": {
+    "200": 1367,
+    "429": 576,
+    "503": 5157
+  },
+  "comparison": [
+    {
+      "scenario": "default-single",
+      "concurrency": 10,
+      "before": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          }
+        ],
+        "median_successes": 10.0,
+        "median_success_p95_ms": 157.6,
+        "median_all_p95_ms": 157.6,
+        "median_success_per_s": 64.2,
+        "max_provider_inflight": 10
+      },
+      "after": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          }
+        ],
+        "median_successes": 10.0,
+        "median_success_p95_ms": 139.0,
+        "median_all_p95_ms": 139.0,
+        "median_success_per_s": 71.8,
+        "max_provider_inflight": 10
+      }
+    },
+    {
+      "scenario": "default-single",
+      "concurrency": 50,
+      "before": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 20
+          },
+          {
+            "200": 30,
+            "429": 20
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 239.3,
+        "median_all_p95_ms": 237.8,
+        "median_success_per_s": 123.3,
+        "max_provider_inflight": 30
+      },
+      "after": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 20
+          },
+          {
+            "200": 30,
+            "429": 20
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 270.0,
+        "median_all_p95_ms": 252.9,
+        "median_success_per_s": 109.8,
+        "max_provider_inflight": 30
+      }
+    },
+    {
+      "scenario": "default-single",
+      "concurrency": 100,
+      "before": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 70
+          },
+          {
+            "200": 30,
+            "429": 70
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 256.5,
+        "median_all_p95_ms": 231.3,
+        "median_success_per_s": 112.5,
+        "max_provider_inflight": 29
+      },
+      "after": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 34,
+            "503": 36
+          },
+          {
+            "200": 30,
+            "429": 34,
+            "503": 36
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 239.6,
+        "median_all_p95_ms": 229.1,
+        "median_success_per_s": 121.1,
+        "max_provider_inflight": 29
+      }
+    },
+    {
+      "scenario": "default-single",
+      "concurrency": 500,
+      "before": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 470
+          },
+          {
+            "200": 30,
+            "429": 470
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 519.6,
+        "median_all_p95_ms": 478.6,
+        "median_success_per_s": 53.6,
+        "max_provider_inflight": 29
+      },
+      "after": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 34,
+            "503": 436
+          },
+          {
+            "200": 30,
+            "429": 50,
+            "503": 420
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 355.6,
+        "median_all_p95_ms": 304.8,
+        "median_success_per_s": 82.9,
+        "max_provider_inflight": 29
+      }
+    },
+    {
+      "scenario": "default-dual",
+      "concurrency": 10,
+      "before": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          }
+        ],
+        "median_successes": 10.0,
+        "median_success_p95_ms": 146.1,
+        "median_all_p95_ms": 146.1,
+        "median_success_per_s": 68.5,
+        "max_provider_inflight": 10
+      },
+      "after": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          }
+        ],
+        "median_successes": 10.0,
+        "median_success_p95_ms": 134.9,
+        "median_all_p95_ms": 134.9,
+        "median_success_per_s": 73.7,
+        "max_provider_inflight": 10
+      }
+    },
+    {
+      "scenario": "default-dual",
+      "concurrency": 50,
+      "before": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 20
+          },
+          {
+            "200": 30,
+            "429": 20
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 259.2,
+        "median_all_p95_ms": 251.6,
+        "median_success_per_s": 111.8,
+        "max_provider_inflight": 28
+      },
+      "after": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 20
+          },
+          {
+            "200": 30,
+            "429": 20
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 278.0,
+        "median_all_p95_ms": 263.0,
+        "median_success_per_s": 95.5,
+        "max_provider_inflight": 26
+      }
+    },
+    {
+      "scenario": "default-dual",
+      "concurrency": 100,
+      "before": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 70
+          },
+          {
+            "200": 30,
+            "429": 70
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 288.6,
+        "median_all_p95_ms": 253.8,
+        "median_success_per_s": 100.4,
+        "max_provider_inflight": 28
+      },
+      "after": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 70
+          },
+          {
+            "200": 30,
+            "429": 70
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 272.8,
+        "median_all_p95_ms": 248.9,
+        "median_success_per_s": 111.3,
+        "max_provider_inflight": 29
+      }
+    },
+    {
+      "scenario": "default-dual",
+      "concurrency": 500,
+      "before": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 470
+          },
+          {
+            "200": 30,
+            "429": 470
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 422.9,
+        "median_all_p95_ms": 363.1,
+        "median_success_per_s": 65.8,
+        "max_provider_inflight": 28
+      },
+      "after": {
+        "bursts": 2,
+        "status_counts_per_burst": [
+          {
+            "200": 30,
+            "429": 98,
+            "503": 372
+          },
+          {
+            "200": 30,
+            "429": 98,
+            "503": 372
+          }
+        ],
+        "median_successes": 30.0,
+        "median_success_p95_ms": 358.0,
+        "median_all_p95_ms": 302.9,
+        "median_success_per_s": 75.7,
+        "max_provider_inflight": 28
+      }
+    },
+    {
+      "scenario": "capacity-single",
+      "concurrency": 10,
+      "before": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          }
+        ],
+        "median_successes": 10,
+        "median_success_p95_ms": 142.8,
+        "median_all_p95_ms": 142.8,
+        "median_success_per_s": 69.6,
+        "max_provider_inflight": 10
+      },
+      "after": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          }
+        ],
+        "median_successes": 10,
+        "median_success_p95_ms": 151.5,
+        "median_all_p95_ms": 151.5,
+        "median_success_per_s": 65.8,
+        "max_provider_inflight": 10
+      }
+    },
+    {
+      "scenario": "capacity-single",
+      "concurrency": 50,
+      "before": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 50
+          },
+          {
+            "200": 50
+          },
+          {
+            "200": 50
+          }
+        ],
+        "median_successes": 50,
+        "median_success_p95_ms": 264.5,
+        "median_all_p95_ms": 264.5,
+        "median_success_per_s": 149.9,
+        "max_provider_inflight": 49
+      },
+      "after": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 34,
+            "503": 16
+          },
+          {
+            "200": 33,
+            "503": 17
+          },
+          {
+            "200": 34,
+            "503": 16
+          }
+        ],
+        "median_successes": 34,
+        "median_success_p95_ms": 244.6,
+        "median_all_p95_ms": 242.1,
+        "median_success_per_s": 111.6,
+        "max_provider_inflight": 32
+      }
+    },
+    {
+      "scenario": "capacity-single",
+      "concurrency": 100,
+      "before": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 100
+          },
+          {
+            "200": 100
+          },
+          {
+            "200": 100
+          }
+        ],
+        "median_successes": 100,
+        "median_success_p95_ms": 434.5,
+        "median_all_p95_ms": 434.5,
+        "median_success_per_s": 221.4,
+        "max_provider_inflight": 98
+      },
+      "after": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 34,
+            "503": 66
+          },
+          {
+            "200": 35,
+            "503": 65
+          },
+          {
+            "200": 35,
+            "503": 65
+          }
+        ],
+        "median_successes": 35,
+        "median_success_p95_ms": 342.2,
+        "median_all_p95_ms": 287.0,
+        "median_success_per_s": 93.3,
+        "max_provider_inflight": 32
+      }
+    },
+    {
+      "scenario": "capacity-single",
+      "concurrency": 500,
+      "before": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 500
+          },
+          {
+            "200": 500
+          },
+          {
+            "200": 500
+          }
+        ],
+        "median_successes": 500,
+        "median_success_p95_ms": 1870.3,
+        "median_all_p95_ms": 1870.3,
+        "median_success_per_s": 226.9,
+        "max_provider_inflight": 493
+      },
+      "after": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 38,
+            "503": 462
+          },
+          {
+            "200": 34,
+            "503": 466
+          },
+          {
+            "200": 37,
+            "503": 463
+          }
+        ],
+        "median_successes": 37,
+        "median_success_p95_ms": 464.5,
+        "median_all_p95_ms": 376.0,
+        "median_success_per_s": 70.1,
+        "max_provider_inflight": 32
+      }
+    },
+    {
+      "scenario": "capacity-dual",
+      "concurrency": 10,
+      "before": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          }
+        ],
+        "median_successes": 10,
+        "median_success_p95_ms": 136.5,
+        "median_all_p95_ms": 136.5,
+        "median_success_per_s": 72.9,
+        "max_provider_inflight": 10
+      },
+      "after": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          },
+          {
+            "200": 10
+          }
+        ],
+        "median_successes": 10,
+        "median_success_p95_ms": 139.0,
+        "median_all_p95_ms": 139.0,
+        "median_success_per_s": 71.7,
+        "max_provider_inflight": 10
+      }
+    },
+    {
+      "scenario": "capacity-dual",
+      "concurrency": 50,
+      "before": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 50
+          },
+          {
+            "200": 50
+          },
+          {
+            "200": 50
+          }
+        ],
+        "median_successes": 50,
+        "median_success_p95_ms": 284.2,
+        "median_all_p95_ms": 284.2,
+        "median_success_per_s": 160.3,
+        "max_provider_inflight": 47
+      },
+      "after": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 35,
+            "503": 15
+          },
+          {
+            "200": 36,
+            "503": 14
+          },
+          {
+            "200": 37,
+            "503": 13
+          }
+        ],
+        "median_successes": 36,
+        "median_success_p95_ms": 297.5,
+        "median_all_p95_ms": 249.6,
+        "median_success_per_s": 109.6,
+        "max_provider_inflight": 32
+      }
+    },
+    {
+      "scenario": "capacity-dual",
+      "concurrency": 100,
+      "before": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 100
+          },
+          {
+            "200": 100
+          },
+          {
+            "200": 100
+          }
+        ],
+        "median_successes": 100,
+        "median_success_p95_ms": 432.2,
+        "median_all_p95_ms": 432.2,
+        "median_success_per_s": 176.8,
+        "max_provider_inflight": 88
+      },
+      "after": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 62,
+            "503": 38
+          },
+          {
+            "200": 67,
+            "503": 33
+          },
+          {
+            "200": 60,
+            "503": 40
+          }
+        ],
+        "median_successes": 62,
+        "median_success_p95_ms": 486.5,
+        "median_all_p95_ms": 472.8,
+        "median_success_per_s": 113.8,
+        "max_provider_inflight": 32
+      }
+    },
+    {
+      "scenario": "capacity-dual",
+      "concurrency": 500,
+      "before": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 500
+          },
+          {
+            "200": 500
+          },
+          {
+            "200": 500
+          }
+        ],
+        "median_successes": 500,
+        "median_success_p95_ms": 1707.7,
+        "median_all_p95_ms": 1707.7,
+        "median_success_per_s": 245.2,
+        "max_provider_inflight": 479
+      },
+      "after": {
+        "bursts": 3,
+        "status_counts_per_burst": [
+          {
+            "200": 70,
+            "503": 430
+          },
+          {
+            "200": 72,
+            "503": 428
+          },
+          {
+            "200": 80,
+            "503": 420
+          }
+        ],
+        "median_successes": 72,
+        "median_success_p95_ms": 751.9,
+        "median_all_p95_ms": 591.5,
+        "median_success_per_s": 85.3,
+        "max_provider_inflight": 32
+      }
+    },
+    {
+      "scenario": "workspace-cap-dual",
+      "concurrency": 500,
+      "before": {
+        "bursts": 1,
+        "status_counts_per_burst": [
+          {
+            "200": 120,
+            "429": 380
+          }
+        ],
+        "median_successes": 120,
+        "median_success_p95_ms": 883.0,
+        "median_all_p95_ms": 815.0,
+        "median_success_per_s": 112.7,
+        "max_provider_inflight": 106
+      },
+      "after": {
+        "bursts": 1,
+        "status_counts_per_burst": [
+          {
+            "200": 74,
+            "503": 418,
+            "429": 8
+          }
+        ],
+        "median_successes": 74,
+        "median_success_p95_ms": 730.2,
+        "median_all_p95_ms": 623.8,
+        "median_success_per_s": 87.0,
+        "max_provider_inflight": 32
+      }
+    }
+  ],
+  "before_measurements": [
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 178.2,
+      "p95_200_ms": 178.2,
+      "wall_ms": 179.3,
+      "success_per_s": 55.8,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        10
+      ],
+      "inflight_peak": 10,
+      "label": "default-single",
+      "run": 1,
+      "concurrency": 10
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 20
+      },
+      "p95_ms": 257.5,
+      "p95_200_ms": 257.8,
+      "wall_ms": 262.8,
+      "success_per_s": 114.2,
+      "unsaved": 0,
+      "retry_after": [
+        "25"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 29,
+      "label": "default-single",
+      "run": 1,
+      "concurrency": 50
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 70
+      },
+      "p95_ms": 236.5,
+      "p95_200_ms": 258.9,
+      "wall_ms": 276.1,
+      "success_per_s": 108.7,
+      "unsaved": 0,
+      "retry_after": [
+        "25"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 29,
+      "label": "default-single",
+      "run": 1,
+      "concurrency": 100
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 470
+      },
+      "p95_ms": 477.5,
+      "p95_200_ms": 507.5,
+      "wall_ms": 533.0,
+      "success_per_s": 56.3,
+      "unsaved": 0,
+      "retry_after": [
+        "24"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 29,
+      "label": "default-single",
+      "run": 1,
+      "concurrency": 500
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 136.9,
+      "p95_200_ms": 136.9,
+      "wall_ms": 137.7,
+      "success_per_s": 72.6,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        10
+      ],
+      "inflight_peak": 10,
+      "label": "default-single",
+      "run": 2,
+      "concurrency": 10
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 20
+      },
+      "p95_ms": 218.0,
+      "p95_200_ms": 220.8,
+      "wall_ms": 226.4,
+      "success_per_s": 132.5,
+      "unsaved": 0,
+      "retry_after": [
+        "24"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 30,
+      "label": "default-single",
+      "run": 2,
+      "concurrency": 50
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 70
+      },
+      "p95_ms": 226.2,
+      "p95_200_ms": 254.2,
+      "wall_ms": 258.1,
+      "success_per_s": 116.2,
+      "unsaved": 0,
+      "retry_after": [
+        "23"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 29,
+      "label": "default-single",
+      "run": 2,
+      "concurrency": 100
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 470
+      },
+      "p95_ms": 479.8,
+      "p95_200_ms": 531.8,
+      "wall_ms": 589.8,
+      "success_per_s": 50.9,
+      "unsaved": 0,
+      "retry_after": [
+        "23"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 29,
+      "label": "default-single",
+      "run": 2,
+      "concurrency": 500
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 154.7,
+      "p95_200_ms": 154.7,
+      "wall_ms": 155.1,
+      "success_per_s": 64.5,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        5,
+        5
+      ],
+      "inflight_peak": 10,
+      "label": "default-dual",
+      "run": 1,
+      "concurrency": 10
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 20
+      },
+      "p95_ms": 261.5,
+      "p95_200_ms": 262.3,
+      "wall_ms": 266.2,
+      "success_per_s": 112.7,
+      "unsaved": 0,
+      "retry_after": [
+        "19"
+      ],
+      "provider_calls": [
+        10,
+        20
+      ],
+      "inflight_peak": 28,
+      "label": "default-dual",
+      "run": 1,
+      "concurrency": 50
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 70
+      },
+      "p95_ms": 267.7,
+      "p95_200_ms": 313.5,
+      "wall_ms": 318.4,
+      "success_per_s": 94.2,
+      "unsaved": 0,
+      "retry_after": [
+        "19"
+      ],
+      "provider_calls": [
+        26,
+        4
+      ],
+      "inflight_peak": 28,
+      "label": "default-dual",
+      "run": 1,
+      "concurrency": 100
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 470
+      },
+      "p95_ms": 374.6,
+      "p95_200_ms": 428.8,
+      "wall_ms": 466.2,
+      "success_per_s": 64.3,
+      "unsaved": 0,
+      "retry_after": [
+        "18",
+        "19"
+      ],
+      "provider_calls": [
+        12,
+        18
+      ],
+      "inflight_peak": 28,
+      "label": "default-dual",
+      "run": 1,
+      "concurrency": 500
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 137.5,
+      "p95_200_ms": 137.5,
+      "wall_ms": 137.9,
+      "success_per_s": 72.5,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        5,
+        5
+      ],
+      "inflight_peak": 10,
+      "label": "default-dual",
+      "run": 2,
+      "concurrency": 10
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 20
+      },
+      "p95_ms": 241.7,
+      "p95_200_ms": 256.1,
+      "wall_ms": 270.7,
+      "success_per_s": 110.8,
+      "unsaved": 0,
+      "retry_after": [
+        "18"
+      ],
+      "provider_calls": [
+        25,
+        5
+      ],
+      "inflight_peak": 28,
+      "label": "default-dual",
+      "run": 2,
+      "concurrency": 50
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 70
+      },
+      "p95_ms": 239.8,
+      "p95_200_ms": 263.6,
+      "wall_ms": 281.5,
+      "success_per_s": 106.6,
+      "unsaved": 0,
+      "retry_after": [
+        "18"
+      ],
+      "provider_calls": [
+        16,
+        14
+      ],
+      "inflight_peak": 28,
+      "label": "default-dual",
+      "run": 2,
+      "concurrency": 100
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 470
+      },
+      "p95_ms": 351.5,
+      "p95_200_ms": 417.0,
+      "wall_ms": 445.8,
+      "success_per_s": 67.3,
+      "unsaved": 0,
+      "retry_after": [
+        "17"
+      ],
+      "provider_calls": [
+        18,
+        12
+      ],
+      "inflight_peak": 28,
+      "label": "default-dual",
+      "run": 2,
+      "concurrency": 500
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 155.5,
+      "p95_200_ms": 155.5,
+      "wall_ms": 156.0,
+      "success_per_s": 64.1,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        10
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-single",
+      "run": 1,
+      "concurrency": 10
+    },
+    {
+      "statuses": {
+        "200": 50
+      },
+      "p95_ms": 289.5,
+      "p95_200_ms": 289.5,
+      "wall_ms": 301.3,
+      "success_per_s": 165.9,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        50
+      ],
+      "inflight_peak": 49,
+      "label": "capacity-single",
+      "run": 1,
+      "concurrency": 50
+    },
+    {
+      "statuses": {
+        "200": 100
+      },
+      "p95_ms": 429.0,
+      "p95_200_ms": 429.0,
+      "wall_ms": 450.5,
+      "success_per_s": 222.0,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        100
+      ],
+      "inflight_peak": 97,
+      "label": "capacity-single",
+      "run": 1,
+      "concurrency": 100
+    },
+    {
+      "statuses": {
+        "200": 500
+      },
+      "p95_ms": 1870.3,
+      "p95_200_ms": 1870.3,
+      "wall_ms": 2105.7,
+      "success_per_s": 237.5,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        500
+      ],
+      "inflight_peak": 476,
+      "label": "capacity-single",
+      "run": 1,
+      "concurrency": 500
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 142.8,
+      "p95_200_ms": 142.8,
+      "wall_ms": 143.6,
+      "success_per_s": 69.6,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        10
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-single",
+      "run": 2,
+      "concurrency": 10
+    },
+    {
+      "statuses": {
+        "200": 50
+      },
+      "p95_ms": 264.5,
+      "p95_200_ms": 264.5,
+      "wall_ms": 343.7,
+      "success_per_s": 145.5,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        50
+      ],
+      "inflight_peak": 48,
+      "label": "capacity-single",
+      "run": 2,
+      "concurrency": 50
+    },
+    {
+      "statuses": {
+        "200": 100
+      },
+      "p95_ms": 434.5,
+      "p95_200_ms": 434.5,
+      "wall_ms": 451.6,
+      "success_per_s": 221.4,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        100
+      ],
+      "inflight_peak": 98,
+      "label": "capacity-single",
+      "run": 2,
+      "concurrency": 100
+    },
+    {
+      "statuses": {
+        "200": 500
+      },
+      "p95_ms": 1864.1,
+      "p95_200_ms": 1864.1,
+      "wall_ms": 2203.8,
+      "success_per_s": 226.9,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        500
+      ],
+      "inflight_peak": 493,
+      "label": "capacity-single",
+      "run": 2,
+      "concurrency": 500
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 136.5,
+      "p95_200_ms": 136.5,
+      "wall_ms": 136.9,
+      "success_per_s": 73.0,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        10
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-single",
+      "run": 3,
+      "concurrency": 10
+    },
+    {
+      "statuses": {
+        "200": 50
+      },
+      "p95_ms": 262.4,
+      "p95_200_ms": 262.4,
+      "wall_ms": 333.5,
+      "success_per_s": 149.9,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        50
+      ],
+      "inflight_peak": 48,
+      "label": "capacity-single",
+      "run": 3,
+      "concurrency": 50
+    },
+    {
+      "statuses": {
+        "200": 100
+      },
+      "p95_ms": 439.7,
+      "p95_200_ms": 439.7,
+      "wall_ms": 471.9,
+      "success_per_s": 211.9,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        100
+      ],
+      "inflight_peak": 98,
+      "label": "capacity-single",
+      "run": 3,
+      "concurrency": 100
+    },
+    {
+      "statuses": {
+        "200": 500
+      },
+      "p95_ms": 1897.9,
+      "p95_200_ms": 1897.9,
+      "wall_ms": 2252.7,
+      "success_per_s": 222.0,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        500
+      ],
+      "inflight_peak": 493,
+      "label": "capacity-single",
+      "run": 3,
+      "concurrency": 500
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 128.1,
+      "p95_200_ms": 128.1,
+      "wall_ms": 129.0,
+      "success_per_s": 77.5,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        5,
+        5
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-dual",
+      "run": 1,
+      "concurrency": 10
+    },
+    {
+      "statuses": {
+        "200": 50
+      },
+      "p95_ms": 316.6,
+      "p95_200_ms": 316.6,
+      "wall_ms": 422.6,
+      "success_per_s": 118.3,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        25,
+        25
+      ],
+      "inflight_peak": 45,
+      "label": "capacity-dual",
+      "run": 1,
+      "concurrency": 50
+    },
+    {
+      "statuses": {
+        "200": 100
+      },
+      "p95_ms": 418.6,
+      "p95_200_ms": 418.6,
+      "wall_ms": 559.0,
+      "success_per_s": 178.9,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        50,
+        50
+      ],
+      "inflight_peak": 83,
+      "label": "capacity-dual",
+      "run": 1,
+      "concurrency": 100
+    },
+    {
+      "statuses": {
+        "200": 500
+      },
+      "p95_ms": 1778.7,
+      "p95_200_ms": 1778.7,
+      "wall_ms": 2039.5,
+      "success_per_s": 245.2,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        250,
+        250
+      ],
+      "inflight_peak": 479,
+      "label": "capacity-dual",
+      "run": 1,
+      "concurrency": 500
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 136.5,
+      "p95_200_ms": 136.5,
+      "wall_ms": 137.2,
+      "success_per_s": 72.9,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        5,
+        5
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-dual",
+      "run": 2,
+      "concurrency": 10
+    },
+    {
+      "statuses": {
+        "200": 50
+      },
+      "p95_ms": 284.2,
+      "p95_200_ms": 284.2,
+      "wall_ms": 312.0,
+      "success_per_s": 160.3,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        25,
+        25
+      ],
+      "inflight_peak": 46,
+      "label": "capacity-dual",
+      "run": 2,
+      "concurrency": 50
+    },
+    {
+      "statuses": {
+        "200": 100
+      },
+      "p95_ms": 446.6,
+      "p95_200_ms": 446.6,
+      "wall_ms": 566.5,
+      "success_per_s": 176.5,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        50,
+        50
+      ],
+      "inflight_peak": 88,
+      "label": "capacity-dual",
+      "run": 2,
+      "concurrency": 100
+    },
+    {
+      "statuses": {
+        "200": 500
+      },
+      "p95_ms": 1707.7,
+      "p95_200_ms": 1707.7,
+      "wall_ms": 2254.9,
+      "success_per_s": 221.7,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        250,
+        250
+      ],
+      "inflight_peak": 234,
+      "label": "capacity-dual",
+      "run": 2,
+      "concurrency": 500
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 155.4,
+      "p95_200_ms": 155.4,
+      "wall_ms": 156.1,
+      "success_per_s": 64.1,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        5,
+        5
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-dual",
+      "run": 3,
+      "concurrency": 10
+    },
+    {
+      "statuses": {
+        "200": 50
+      },
+      "p95_ms": 263.4,
+      "p95_200_ms": 263.4,
+      "wall_ms": 286.1,
+      "success_per_s": 174.7,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        25,
+        25
+      ],
+      "inflight_peak": 47,
+      "label": "capacity-dual",
+      "run": 3,
+      "concurrency": 50
+    },
+    {
+      "statuses": {
+        "200": 100
+      },
+      "p95_ms": 432.2,
+      "p95_200_ms": 432.2,
+      "wall_ms": 565.5,
+      "success_per_s": 176.8,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        50,
+        50
+      ],
+      "inflight_peak": 70,
+      "label": "capacity-dual",
+      "run": 3,
+      "concurrency": 100
+    },
+    {
+      "statuses": {
+        "200": 500
+      },
+      "p95_ms": 1507.5,
+      "p95_200_ms": 1507.5,
+      "wall_ms": 1926.5,
+      "success_per_s": 259.5,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        250,
+        250
+      ],
+      "inflight_peak": 237,
+      "label": "capacity-dual",
+      "run": 3,
+      "concurrency": 500
+    },
+    {
+      "statuses": {
+        "200": 120,
+        "429": 380
+      },
+      "p95_ms": 815.0,
+      "p95_200_ms": 883.0,
+      "wall_ms": 1064.5,
+      "success_per_s": 112.7,
+      "unsaved": 0,
+      "retry_after": [
+        "32"
+      ],
+      "provider_calls": [
+        56,
+        64
+      ],
+      "inflight_peak": 106,
+      "label": "workspace-cap-dual",
+      "run": 1,
+      "concurrency": 500,
+      "caller_count": 5
+    }
+  ],
+  "after_measurements": [
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 134.6,
+      "p95_200_ms": 134.6,
+      "wall_ms": 134.8,
+      "success_per_s": 74.2,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        10
+      ],
+      "inflight_peak": 10,
+      "label": "default-single",
+      "run": 1,
+      "concurrency": 10,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 20
+      },
+      "p95_ms": 257.8,
+      "p95_200_ms": 262.6,
+      "wall_ms": 266.5,
+      "success_per_s": 112.6,
+      "unsaved": 0,
+      "retry_after": [
+        "2"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 30,
+      "label": "default-single",
+      "run": 1,
+      "concurrency": 50,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 34,
+        "503": 36
+      },
+      "p95_ms": 225.9,
+      "p95_200_ms": 235.2,
+      "wall_ms": 241.7,
+      "success_per_s": 124.1,
+      "unsaved": 0,
+      "retry_after": [
+        "1",
+        "2"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 29,
+      "label": "default-single",
+      "run": 1,
+      "concurrency": 100,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 34,
+        "503": 436
+      },
+      "p95_ms": 317.5,
+      "p95_200_ms": 370.5,
+      "wall_ms": 373.1,
+      "success_per_s": 80.4,
+      "unsaved": 0,
+      "retry_after": [
+        "1",
+        "2"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 29,
+      "label": "default-single",
+      "run": 1,
+      "concurrency": 500,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 143.4,
+      "p95_200_ms": 143.4,
+      "wall_ms": 143.9,
+      "success_per_s": 69.5,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        10
+      ],
+      "inflight_peak": 10,
+      "label": "default-single",
+      "run": 2,
+      "concurrency": 10,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 20
+      },
+      "p95_ms": 248.0,
+      "p95_200_ms": 277.4,
+      "wall_ms": 280.7,
+      "success_per_s": 106.9,
+      "unsaved": 0,
+      "retry_after": [
+        "2"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 27,
+      "label": "default-single",
+      "run": 2,
+      "concurrency": 50,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 34,
+        "503": 36
+      },
+      "p95_ms": 232.3,
+      "p95_200_ms": 244.1,
+      "wall_ms": 254.0,
+      "success_per_s": 118.1,
+      "unsaved": 0,
+      "retry_after": [
+        "1",
+        "2"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 29,
+      "label": "default-single",
+      "run": 2,
+      "concurrency": 100,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 50,
+        "503": 420
+      },
+      "p95_ms": 292.0,
+      "p95_200_ms": 340.7,
+      "wall_ms": 351.4,
+      "success_per_s": 85.4,
+      "unsaved": 0,
+      "retry_after": [
+        "1",
+        "2"
+      ],
+      "provider_calls": [
+        30
+      ],
+      "inflight_peak": 29,
+      "label": "default-single",
+      "run": 2,
+      "concurrency": 500,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 133.5,
+      "p95_200_ms": 133.5,
+      "wall_ms": 134.4,
+      "success_per_s": 74.4,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        5,
+        5
+      ],
+      "inflight_peak": 10,
+      "label": "default-dual",
+      "run": 1,
+      "concurrency": 10,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 20
+      },
+      "p95_ms": 251.4,
+      "p95_200_ms": 253.3,
+      "wall_ms": 282.2,
+      "success_per_s": 106.3,
+      "unsaved": 0,
+      "retry_after": [
+        "2"
+      ],
+      "provider_calls": [
+        20,
+        10
+      ],
+      "inflight_peak": 26,
+      "label": "default-dual",
+      "run": 1,
+      "concurrency": 50,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 70
+      },
+      "p95_ms": 287.6,
+      "p95_200_ms": 317.0,
+      "wall_ms": 319.1,
+      "success_per_s": 94.0,
+      "unsaved": 0,
+      "retry_after": [
+        "2"
+      ],
+      "provider_calls": [
+        8,
+        22
+      ],
+      "inflight_peak": 28,
+      "label": "default-dual",
+      "run": 1,
+      "concurrency": 100,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 98,
+        "503": 372
+      },
+      "p95_ms": 301.8,
+      "p95_200_ms": 361.1,
+      "wall_ms": 385.5,
+      "success_per_s": 77.8,
+      "unsaved": 0,
+      "retry_after": [
+        "1",
+        "2"
+      ],
+      "provider_calls": [
+        20,
+        10
+      ],
+      "inflight_peak": 28,
+      "label": "default-dual",
+      "run": 1,
+      "concurrency": 500,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 136.3,
+      "p95_200_ms": 136.3,
+      "wall_ms": 136.9,
+      "success_per_s": 73.0,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        5,
+        5
+      ],
+      "inflight_peak": 10,
+      "label": "default-dual",
+      "run": 2,
+      "concurrency": 10,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 20
+      },
+      "p95_ms": 274.6,
+      "p95_200_ms": 302.6,
+      "wall_ms": 354.1,
+      "success_per_s": 84.7,
+      "unsaved": 0,
+      "retry_after": [
+        "2"
+      ],
+      "provider_calls": [
+        13,
+        17
+      ],
+      "inflight_peak": 25,
+      "label": "default-dual",
+      "run": 2,
+      "concurrency": 50,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 70
+      },
+      "p95_ms": 210.2,
+      "p95_200_ms": 228.5,
+      "wall_ms": 233.3,
+      "success_per_s": 128.6,
+      "unsaved": 0,
+      "retry_after": [
+        "2"
+      ],
+      "provider_calls": [
+        16,
+        14
+      ],
+      "inflight_peak": 29,
+      "label": "default-dual",
+      "run": 2,
+      "concurrency": 100,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 30,
+        "429": 98,
+        "503": 372
+      },
+      "p95_ms": 304.0,
+      "p95_200_ms": 354.8,
+      "wall_ms": 407.7,
+      "success_per_s": 73.6,
+      "unsaved": 0,
+      "retry_after": [
+        "1",
+        "2"
+      ],
+      "provider_calls": [
+        13,
+        17
+      ],
+      "inflight_peak": 27,
+      "label": "default-dual",
+      "run": 2,
+      "concurrency": 500,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 151.5,
+      "p95_200_ms": 151.5,
+      "wall_ms": 151.9,
+      "success_per_s": 65.8,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        10
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-single",
+      "run": 1,
+      "concurrency": 10,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 34,
+        "503": 16
+      },
+      "p95_ms": 278.8,
+      "p95_200_ms": 285.0,
+      "wall_ms": 348.0,
+      "success_per_s": 97.7,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        34
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-single",
+      "run": 1,
+      "concurrency": 50,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 34,
+        "503": 66
+      },
+      "p95_ms": 287.0,
+      "p95_200_ms": 295.2,
+      "wall_ms": 364.4,
+      "success_per_s": 93.3,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        34
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-single",
+      "run": 1,
+      "concurrency": 100,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 38,
+        "503": 462
+      },
+      "p95_ms": 371.9,
+      "p95_200_ms": 528.3,
+      "wall_ms": 541.8,
+      "success_per_s": 70.1,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        38
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-single",
+      "run": 1,
+      "concurrency": 500,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 133.2,
+      "p95_200_ms": 133.2,
+      "wall_ms": 133.9,
+      "success_per_s": 74.7,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        10
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-single",
+      "run": 2,
+      "concurrency": 10,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 33,
+        "503": 17
+      },
+      "p95_ms": 242.1,
+      "p95_200_ms": 242.9,
+      "wall_ms": 245.9,
+      "success_per_s": 134.2,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        33
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-single",
+      "run": 2,
+      "concurrency": 50,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 35,
+        "503": 65
+      },
+      "p95_ms": 285.7,
+      "p95_200_ms": 342.2,
+      "wall_ms": 352.6,
+      "success_per_s": 99.3,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        35
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-single",
+      "run": 2,
+      "concurrency": 100,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 34,
+        "503": 466
+      },
+      "p95_ms": 390.7,
+      "p95_200_ms": 457.9,
+      "wall_ms": 528.5,
+      "success_per_s": 64.3,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        34
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-single",
+      "run": 2,
+      "concurrency": 500,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 168.8,
+      "p95_200_ms": 168.8,
+      "wall_ms": 169.1,
+      "success_per_s": 59.1,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        10
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-single",
+      "run": 3,
+      "concurrency": 10,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 34,
+        "503": 16
+      },
+      "p95_ms": 241.1,
+      "p95_200_ms": 244.6,
+      "wall_ms": 304.6,
+      "success_per_s": 111.6,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        34
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-single",
+      "run": 3,
+      "concurrency": 50,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 35,
+        "503": 65
+      },
+      "p95_ms": 313.9,
+      "p95_200_ms": 378.2,
+      "wall_ms": 435.8,
+      "success_per_s": 80.3,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        35
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-single",
+      "run": 3,
+      "concurrency": 100,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 37,
+        "503": 463
+      },
+      "p95_ms": 376.0,
+      "p95_200_ms": 464.5,
+      "wall_ms": 474.6,
+      "success_per_s": 78.0,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        37
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-single",
+      "run": 3,
+      "concurrency": 500,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 134.7,
+      "p95_200_ms": 134.7,
+      "wall_ms": 135.1,
+      "success_per_s": 74.0,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        5,
+        5
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-dual",
+      "run": 1,
+      "concurrency": 10,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 35,
+        "503": 15
+      },
+      "p95_ms": 249.6,
+      "p95_200_ms": 251.7,
+      "wall_ms": 309.5,
+      "success_per_s": 113.1,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        16,
+        19
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-dual",
+      "run": 1,
+      "concurrency": 50,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 62,
+        "503": 38
+      },
+      "p95_ms": 472.8,
+      "p95_200_ms": 486.5,
+      "wall_ms": 507.2,
+      "success_per_s": 122.2,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        38,
+        24
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-dual",
+      "run": 1,
+      "concurrency": 100,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 70,
+        "503": 430
+      },
+      "p95_ms": 591.5,
+      "p95_200_ms": 751.9,
+      "wall_ms": 863.6,
+      "success_per_s": 81.1,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        37,
+        33
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-dual",
+      "run": 1,
+      "concurrency": 500,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 153.5,
+      "p95_200_ms": 153.5,
+      "wall_ms": 154.0,
+      "success_per_s": 64.9,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        5,
+        5
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-dual",
+      "run": 2,
+      "concurrency": 10,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 36,
+        "503": 14
+      },
+      "p95_ms": 239.7,
+      "p95_200_ms": 297.5,
+      "wall_ms": 328.4,
+      "success_per_s": 109.6,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        18,
+        18
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-dual",
+      "run": 2,
+      "concurrency": 50,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 67,
+        "503": 33
+      },
+      "p95_ms": 461.0,
+      "p95_200_ms": 476.1,
+      "wall_ms": 595.1,
+      "success_per_s": 112.6,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        39,
+        28
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-dual",
+      "run": 2,
+      "concurrency": 100,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 72,
+        "503": 428
+      },
+      "p95_ms": 540.2,
+      "p95_200_ms": 686.0,
+      "wall_ms": 792.7,
+      "success_per_s": 90.8,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        32,
+        40
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-dual",
+      "run": 2,
+      "concurrency": 500,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 10
+      },
+      "p95_ms": 139.0,
+      "p95_200_ms": 139.0,
+      "wall_ms": 139.4,
+      "success_per_s": 71.7,
+      "unsaved": 0,
+      "retry_after": [],
+      "provider_calls": [
+        5,
+        5
+      ],
+      "inflight_peak": 10,
+      "label": "capacity-dual",
+      "run": 3,
+      "concurrency": 10,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 37,
+        "503": 13
+      },
+      "p95_ms": 307.7,
+      "p95_200_ms": 309.5,
+      "wall_ms": 348.5,
+      "success_per_s": 106.2,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        17,
+        20
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-dual",
+      "run": 3,
+      "concurrency": 50,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 60,
+        "503": 40
+      },
+      "p95_ms": 475.7,
+      "p95_200_ms": 491.5,
+      "wall_ms": 527.2,
+      "success_per_s": 113.8,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        40,
+        20
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-dual",
+      "run": 3,
+      "concurrency": 100,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 80,
+        "503": 420
+      },
+      "p95_ms": 621.8,
+      "p95_200_ms": 814.0,
+      "wall_ms": 938.4,
+      "success_per_s": 85.3,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        41,
+        39
+      ],
+      "inflight_peak": 32,
+      "label": "capacity-dual",
+      "run": 3,
+      "concurrency": 500,
+      "caller_count": 1
+    },
+    {
+      "statuses": {
+        "200": 74,
+        "503": 418,
+        "429": 8
+      },
+      "p95_ms": 623.8,
+      "p95_200_ms": 730.2,
+      "wall_ms": 851.0,
+      "success_per_s": 87.0,
+      "unsaved": 0,
+      "retry_after": [
+        "1"
+      ],
+      "provider_calls": [
+        33,
+        41
+      ],
+      "inflight_peak": 32,
+      "label": "workspace-cap-dual",
+      "run": 1,
+      "concurrency": 500,
+      "caller_count": 5
+    }
+  ],
+  "after_commit": "3989a7b4a766f69d2daf7bf14a27e32dc4d96a46"
+}
